@@ -1,0 +1,3074 @@
+'use client';
+
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  formatPhpCurrency,
+  getAssignedServerForBooth,
+  INTERPOL_FLOOR_SECTIONS,
+  INTERPOL_FLOOR_SERVERS,
+  INTERPOL_GM_BOOTH_CODES,
+  INTERPOL_MEZZANINE_VIP_BOOTHS,
+  normalizeBoothCode,
+  resolveFloorServer,
+  useMultiTenantPlatform,
+  type DrinkTicket,
+  type FloorServerKey,
+  type FloorServerProfile,
+  type NightlyPhase,
+  type ServerRatingSummary,
+  type TablePageRequest,
+  type VenueMemberRecord,
+  type VenueShiftStatus,
+} from '@nix/database';
+import type { CompDiscountRequest } from './compRequests';
+import { formatPaymentMethodLabel, type SettledTabRecord } from './CustomerTabModal';
+import type { StaffBoothViewModel } from './StaffFloorStage';
+import { SuperAdminTenantsPanel } from './SuperAdminTenantsPanel';
+
+interface GmCommandDeckProps {
+  tablesWithLiveSpend: StaffBoothViewModel[];
+  tickets: DrinkTicket[];
+  visiblePendingTablePages: TablePageRequest[];
+  settledTabs: Record<string, SettledTabRecord>;
+  floorAssignments: Record<string, FloorServerKey>;
+  getServerRatingSummary: (serverKey: FloorServerKey) => ServerRatingSummary;
+  compRequests: CompDiscountRequest[];
+  pendingCompCount: number;
+  shiftStatus?: VenueShiftStatus;
+  barReconciledBy?: string | null;
+  isDemoVenue?: boolean;
+  venueMembers?: VenueMemberRecord[];
+  staffRole?: 'owner' | 'gm' | 'staff';
+  nightlyPhase?: NightlyPhase;
+  onChangeNightlyPhase?: (phase: NightlyPhase) => Promise<unknown> | void;
+  previousDayStats?: { volumePhp: number; activeBooths: number; closedAt: string } | null;
+  onEndDay?: (summary: { volumePhp: number; activeBooths: number }) => Promise<void> | void;
+  pendingEscalations?: TablePageRequest[];
+  onAcknowledgeEscalation?: (page: TablePageRequest) => Promise<void>;
+  isSuperAdmin?: boolean;
+  superAdminEmail?: string | null;
+  onFinalizeMasterEodCsv?: () => void;
+  onAssignBooth: (boothCode: string, serverKey: FloorServerKey) => Promise<void>;
+  onAssignSection: (boothCodes: string[], serverKey: FloorServerKey) => Promise<void>;
+  onApproveCompRequest?: (id: string) => void;
+  onDeclineCompRequest?: (id: string) => void;
+  onOpenLegacyOps: () => void;
+  onToast: (text: string, tone?: 'info' | 'success' | 'warn') => void;
+}
+
+type GmStageMode = 'volume' | 'map';
+type GmDrawerTab = 'assignments' | 'ratings' | 'tenants';
+type AssignmentTarget =
+  | { kind: 'booth'; code: string; label: string }
+  | { kind: 'section'; sectionId: string; label: string; boothCodes: string[] };
+
+const DRAWER_PEEK_HEIGHT = 122;
+const NIX_PLATFORM_FEE_RATE = 0.025;
+
+const UNASSIGNED_SERVER_PROFILE: FloorServerProfile = {
+  id: 'unassigned',
+  key: '' as FloorServerKey,
+  name: 'Unassigned',
+  fullName: 'Unassigned',
+  role: 'Unassigned',
+  avatarUrl: null,
+  initials: '—',
+  accentGradient: 'from-slate-700/70 via-slate-800/70 to-slate-900/70',
+  baseRating: 0,
+  baseRatingCount: 0,
+  baseClosedBooths: 0,
+};
+
+function ServerAvatar({
+  server,
+  size = 'md',
+  failedAvatars,
+  onAvatarError,
+}: {
+  server: FloorServerProfile;
+  size?: 'xs' | 'sm' | 'md' | 'lg';
+  failedAvatars: Record<string, true>;
+  onAvatarError: (key: string) => void;
+}) {
+  const sizeClass =
+    size === 'xs'
+      ? 'w-5 h-5 text-[9px]'
+      : size === 'sm'
+        ? 'w-7 h-7 text-[10px]'
+        : size === 'lg'
+          ? 'w-11 h-11 text-xs'
+          : 'w-9 h-9 text-[11px]';
+
+  const showImg = Boolean(server.avatarUrl && !failedAvatars[server.key]);
+
+  return (
+    <span className="relative inline-flex shrink-0">
+      {showImg ? (
+        <img
+          src={server.avatarUrl!}
+          alt={server.name}
+          onError={() => onAvatarError(server.key)}
+          className={`${sizeClass} rounded-full object-cover ring-1 ring-amber-300/45 shadow-sm`}
+        />
+      ) : (
+        <span
+          className={`${sizeClass} rounded-full bg-gradient-to-br ${server.accentGradient} ring-1 ring-white/25 flex items-center justify-center font-display font-extrabold text-white shadow-sm`}
+        >
+          {server.initials}
+        </span>
+      )}
+      {size !== 'xs' && (
+        <span
+          aria-hidden="true"
+          className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-emerald-400 ring-2 ring-[#140b29]"
+        />
+      )}
+    </span>
+  );
+}
+
+export function GmCommandDeck({
+  tablesWithLiveSpend,
+  tickets,
+  visiblePendingTablePages,
+  settledTabs,
+  floorAssignments,
+  getServerRatingSummary,
+  compRequests,
+  pendingCompCount,
+  shiftStatus = 'OPEN',
+  barReconciledBy,
+  isDemoVenue = true,
+  venueMembers = [],
+  staffRole = 'owner',
+  nightlyPhase = 'pre_open',
+  onChangeNightlyPhase,
+  previousDayStats = null,
+  onEndDay,
+  pendingEscalations = [],
+  onAcknowledgeEscalation,
+  isSuperAdmin = false,
+  superAdminEmail = null,
+  onFinalizeMasterEodCsv,
+  onAssignBooth,
+  onAssignSection,
+  onApproveCompRequest,
+  onDeclineCompRequest,
+  onOpenLegacyOps,
+  onToast,
+}: GmCommandDeckProps) {
+  const {
+    venues: platformVenues,
+    ledger: platformLedger,
+    platformSummary,
+    toggleVenueFeatureFlag,
+    updateVenueStatus,
+    updateVenuePricing,
+    deleteTenantVenue,
+  } = useMultiTenantPlatform({ enabled: isSuperAdmin });
+  const [superAdminScope, setSuperAdminScope] = useState<'platform' | 'sandbox'>('platform');
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const [stageMode, setStageMode] = useState<GmStageMode>('volume');
+  const [kpiIndex, setKpiIndex] = useState<number>(0);
+  const [drawerSnap, setDrawerSnap] = useState<'peek' | 'expanded'>('peek');
+  const [drawerTab, setDrawerTab] = useState<GmDrawerTab>('assignments');
+  const [drawerDragY, setDrawerDragY] = useState<number | null>(null);
+  const [highlightedServerKey, setHighlightedServerKey] = useState<FloorServerKey | null>(null);
+  const [assignBrushServerKey, setAssignBrushServerKey] = useState<FloorServerKey | null>(null);
+  const [quickMapBoothCode, setQuickMapBoothCode] = useState<string | null>(null);
+  const [drawerAssignTarget, setDrawerAssignTarget] = useState<AssignmentTarget | null>(null);
+  const [failedAvatars, setFailedAvatars] = useState<Record<string, true>>({});
+  const [inspectReceiptRecord, setInspectReceiptRecord] = useState<SettledTabRecord | null>(null);
+  const [volumePulseKey, setVolumePulseKey] = useState<number>(0);
+  const [orbDragOffsetX, setOrbDragOffsetX] = useState<number>(0);
+  const [compReviewModalOpen, setCompReviewModalOpen] = useState(false);
+  const [compReviewIndex, setCompReviewIndex] = useState(0);
+
+  const dragRef = useRef<{
+    pointerId: number;
+    startY: number;
+    baseTranslateY: number;
+    maxTranslateY: number;
+    moved: boolean;
+  } | null>(null);
+  const orbDragRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    moved: boolean;
+  } | null>(null);
+  const orbSuppressClickUntilRef = useRef<number>(0);
+  const orbWheelCooldownUntilRef = useRef<number>(0);
+  const suppressClickUntilRef = useRef<number>(0);
+  const prevVolumeRef = useRef<number | null>(null);
+  const [openHoldProgress, setOpenHoldProgress] = useState(0);
+  const [isHoldingOpenOrb, setIsHoldingOpenOrb] = useState(false);
+  const openHoldRafRef = useRef<number | null>(null);
+  const openHoldStartRef = useRef<number | null>(null);
+  const openHoldCompletedRef = useRef(false);
+  const didHoldRef = useRef(false);
+  const [ignitionCountdownLabel, setIgnitionCountdownLabel] = useState<string | null>(null);
+  const [reconcileModalStaffIndex, setReconcileModalStaffIndex] = useState<number | null>(null);
+  const [reconcileModalSlideDir, setReconcileModalSlideDir] = useState<'next' | 'prev'>('next');
+  const reconcileSwipeStartXRef = useRef<number | null>(null);
+  const [endingDay, setEndingDay] = useState(false);
+
+  const isReadyPhase = nightlyPhase === 'ready';
+
+  useEffect(() => {
+    if (!isReadyPhase) {
+      setIgnitionCountdownLabel(null);
+    }
+  }, [isReadyPhase]);
+
+  const handleAvatarError = (key: string) => {
+    setFailedAvatars((prev) => (prev[key] ? prev : { ...prev, [key]: true }));
+  };
+
+  const activeServerProfiles = useMemo<FloorServerProfile[]>(() => {
+    if (isDemoVenue) {
+      return [...INTERPOL_FLOOR_SERVERS];
+    }
+    const staffMembers = venueMembers.filter((m) => m.active !== false);
+    const gradients = [
+      'from-violet-500 via-purple-500 to-fuchsia-500',
+      'from-amber-400 via-orange-500 to-rose-500',
+      'from-cyan-500 via-sky-500 to-indigo-500',
+      'from-emerald-400 via-teal-500 to-cyan-500',
+    ];
+    return staffMembers.map((m, idx) => {
+      const parts = m.full_name.trim().split(/\s+/);
+      const initials =
+        parts.length >= 2
+          ? `${parts[0][0] || ''}${parts[1][0] || ''}`.toUpperCase()
+          : (m.full_name.slice(0, 2) || 'TM').toUpperCase();
+      return {
+        id: m.id,
+        key: m.id as FloorServerKey,
+        name: parts[0] || m.full_name,
+        fullName: m.full_name,
+        role: m.role,
+        avatarUrl: null,
+        initials,
+        accentGradient: gradients[idx % gradients.length],
+        baseRating: 5.0,
+        baseRatingCount: 0,
+        baseClosedBooths: 0,
+      };
+    });
+  }, [isDemoVenue, venueMembers]);
+
+  const resolveBoothServer = useMemo(() => {
+    const serverNameByCode = new Map(
+      tablesWithLiveSpend.map((t) => [
+        normalizeBoothCode(t.code),
+        String((t as typeof t & { serverName?: string }).serverName || '').trim(),
+      ])
+    );
+    return (boothCode: string): FloorServerProfile => {
+      if (isDemoVenue) {
+        return getAssignedServerForBooth(boothCode, floorAssignments);
+      }
+      const code = normalizeBoothCode(boothCode);
+      const assignedKey = floorAssignments?.[code] || serverNameByCode.get(code);
+      if (!assignedKey) {
+        return UNASSIGNED_SERVER_PROFILE;
+      }
+      const lower = String(assignedKey).trim().toLowerCase();
+      const matched = activeServerProfiles.find(
+        (s) =>
+          s.key.toLowerCase() === lower ||
+          s.id.toLowerCase() === lower ||
+          s.name.toLowerCase() === lower ||
+          s.fullName.toLowerCase() === lower
+      );
+      return matched || UNASSIGNED_SERVER_PROFILE;
+    };
+  }, [activeServerProfiles, floorAssignments, isDemoVenue, tablesWithLiveSpend]);
+
+  // Map booths with live status & revenue (strictly scoped to tenant when !isDemoVenue)
+  const gmBooths = useMemo(() => {
+    const byCode = new Map(
+      tablesWithLiveSpend.map((t) => [normalizeBoothCode(t.code), t])
+    );
+    const boothCodeList = isDemoVenue
+      ? INTERPOL_GM_BOOTH_CODES
+      : tablesWithLiveSpend.map((t) => normalizeBoothCode(t.code));
+
+    return boothCodeList.map((code) => {
+      const table = byCode.get(code);
+      const boothTickets = tickets.filter(
+        (t) =>
+          normalizeBoothCode(t.table_id) === code &&
+          !['canceled', 'cancelled', 'void'].includes(String(t.status || '').toLowerCase())
+      );
+      const hasPendingPage = visiblePendingTablePages.some(
+        (p) => normalizeBoothCode(p.table_code) === code
+      );
+      const hasReady = boothTickets.some((t) =>
+        ['ready', 'poured', 'completed'].includes(String(t.status || '').toLowerCase())
+      );
+      const hasPouring = boothTickets.some((t) =>
+        ['pending', 'sent', 'preparing', 'making', 'cached'].includes(
+          String(t.status || '').toLowerCase()
+        )
+      );
+      const settledTickets = boothTickets.filter((t) =>
+        ['settled', 'paid', 'closed'].includes(String(t.status || '').toLowerCase())
+      );
+      const unsettledTickets = boothTickets.filter(
+        (t) =>
+          !['settled', 'paid', 'closed'].includes(String(t.status || '').toLowerCase()) &&
+          t.items.length > 0
+      );
+      const isSettled =
+        Boolean(settledTabs[code]) ||
+        (settledTickets.length > 0 && unsettledTickets.length === 0);
+
+      const isActive =
+        Boolean(table && table.status !== 'available') ||
+        boothTickets.length > 0 ||
+        hasPendingPage ||
+        isSettled;
+
+      const assignedServer = resolveBoothServer(code);
+      const spendPhp = table?.currentSpendPhp ?? 0;
+      const depositPhp = isActive ? (table?.depositPhp ?? 5000) : 0;
+
+      let dotClass = 'bg-slate-400/50';
+      let statusLabel = 'OPEN';
+      if (hasPendingPage) {
+        dotClass = 'bg-fuchsia-400 animate-ping';
+        statusLabel = 'PAGE';
+      } else if (hasReady) {
+        dotClass = 'bg-emerald-300 animate-ping';
+        statusLabel = 'PICKUP';
+      } else if (hasPouring) {
+        dotClass = 'bg-amber-300 animate-pulse';
+        statusLabel = 'POURING';
+      } else if (isSettled) {
+        dotClass = 'bg-emerald-400';
+        statusLabel = 'SETTLED';
+      } else if (isActive) {
+        dotClass = 'bg-emerald-400';
+        statusLabel = 'ACTIVE';
+      }
+
+      return {
+        code,
+        guestName: table?.guestName ?? 'Walk-In VIP',
+        minSpendPhp: table?.minSpendPhp ?? 15000,
+        spendPhp,
+        depositPhp,
+        isActive,
+        isSettled,
+        hasPendingPage,
+        hasReady,
+        hasPouring,
+        assignedServer,
+        dotClass,
+        statusLabel,
+      };
+    });
+  }, [activeServerProfiles, floorAssignments, isDemoVenue, settledTabs, tablesWithLiveSpend, tickets, visiblePendingTablePages]);
+
+  const activeBoothCount = useMemo(
+    () => gmBooths.filter((b) => b.isActive).length,
+    [gmBooths]
+  );
+
+  // Tonight's live VIP volume: settled + active drink tickets & booth spend + escrowed deposits
+  const nightTotalVolumePhp = useMemo(() => {
+    let total = 0;
+    for (const table of tablesWithLiveSpend) {
+      const code = normalizeBoothCode(table.code);
+      const settled = settledTabs[code];
+      const boothRevenue = Math.max(
+        table.currentSpendPhp,
+        settled ? settled.amountPaidPhp + table.depositPhp : 0,
+        table.status !== 'available' ? table.depositPhp : 0
+      );
+      total += boothRevenue;
+    }
+    return total;
+  }, [settledTabs, tablesWithLiveSpend]);
+
+  const nixFeeSplitPhp = Math.round(nightTotalVolumePhp * NIX_PLATFORM_FEE_RATE);
+
+  // Live Open Tab Balance across active, unsettled booths
+  const { openTabBalancePhp, openBoothCount } = useMemo(() => {
+    let balanceSum = 0;
+    let openCount = 0;
+
+    for (const table of tablesWithLiveSpend) {
+      const code = normalizeBoothCode(table.code);
+      const boothTickets = tickets.filter(
+        (t) =>
+          normalizeBoothCode(t.table_id) === code &&
+          !['canceled', 'cancelled', 'void'].includes(String(t.status || '').toLowerCase())
+      );
+      const settledTickets = boothTickets.filter((t) =>
+        ['settled', 'paid', 'closed'].includes(String(t.status || '').toLowerCase())
+      );
+      const unsettledTickets = boothTickets.filter(
+        (t) =>
+          !['settled', 'paid', 'closed'].includes(String(t.status || '').toLowerCase()) &&
+          t.items.length > 0
+      );
+      const isSettled =
+        Boolean(settledTabs[code]) ||
+        (settledTickets.length > 0 && unsettledTickets.length === 0);
+      const isActive =
+        table.status !== 'available' || boothTickets.length > 0 || isSettled;
+
+      if (!isActive || isSettled) continue;
+
+      openCount += 1;
+      const hasPriorSettlement = settledTickets.length > 0;
+      const unsettledSpend = unsettledTickets.reduce(
+        (sum, t) => sum + t.items.reduce((s, item) => s + item.qty * item.unit_price_php, 0),
+        0
+      );
+      const grossOpen = (hasPriorSettlement ? 0 : table.baseSpendPhp) + unsettledSpend;
+      const boothOpenDue = hasPriorSettlement
+        ? Math.max(0, unsettledSpend - table.approvedCompPhp)
+        : Math.max(
+            0,
+            Math.max(table.minSpendPhp, grossOpen) - table.approvedCompPhp - table.depositPhp
+          );
+      balanceSum += boothOpenDue;
+    }
+
+    return { openTabBalancePhp: balanceSum, openBoothCount: openCount };
+  }, [settledTabs, tablesWithLiveSpend, tickets]);
+
+  const avgBoothSpendPhp =
+    activeBoothCount > 0 ? Math.round(nightTotalVolumePhp / activeBoothCount) : 0;
+
+  const { approvedCompsTotalPhp, approvedCompsCount, pendingCompRequests, topPendingComp } = useMemo(() => {
+    const approved = compRequests.filter((r) => r.status === 'approved');
+    const pending = compRequests.filter((r) => r.status === 'pending');
+    return {
+      approvedCompsTotalPhp: approved.reduce(
+        (sum, r) => sum + Math.max(0, r.discountAmountPhp),
+        0
+      ),
+      approvedCompsCount: approved.length,
+      pendingCompRequests: pending,
+      topPendingComp: pending[0] ?? null,
+    };
+  }, [compRequests]);
+
+  useEffect(() => {
+    if (pendingCompRequests.length === 0) {
+      setCompReviewModalOpen(false);
+      setCompReviewIndex(0);
+    } else if (compReviewIndex >= pendingCompRequests.length) {
+      setCompReviewIndex(pendingCompRequests.length - 1);
+    }
+  }, [compReviewIndex, pendingCompRequests.length]);
+
+  const isRestrictedGm = staffRole === 'gm';
+
+  const ownerKpiSlides = useMemo(() => {
+    if (isRestrictedGm) {
+      return [
+        {
+          id: 'gm_ops_booths',
+          eyebrow: 'OPERATIONAL MODE • GM',
+          value: `${activeBoothCount} / ${gmBooths.length}`,
+          sublabel: 'ACTIVE BOOTHS ON FLOOR',
+        },
+        {
+          id: 'gm_ops_tickets',
+          eyebrow: 'LIVE BAR DISPATCH',
+          value: `${tickets.filter((t) => t.status === 'sent' || t.status === 'ready').length}`,
+          sublabel: 'TICKETS IN QUEUE • PAYOUTS OWNER ONLY',
+        },
+      ];
+    }
+
+    if (isSuperAdmin && superAdminScope === 'platform') {
+      return [
+        {
+          id: 'platform_earnings',
+          eyebrow: 'NIX PLATFORM EARNINGS',
+          value: formatPhpCurrency(platformSummary.totalPlatformEarningsPhp),
+          sublabel: `${platformSummary.activeTenantsCount} ACTIVE NON-DEMO CLUBS`,
+        },
+        {
+          id: 'platform_cuts',
+          eyebrow: 'LIVE FEE CUTS',
+          value: formatPhpCurrency(platformSummary.totalFeeCutPhp),
+          sublabel: `ON ${formatPhpCurrency(platformSummary.totalGrossVolumePhp)} GROSS`,
+        },
+        {
+          id: 'setup_fees',
+          eyebrow: 'ONBOARDING & SETUP FEES',
+          value: formatPhpCurrency(platformSummary.totalSetupFeesPhp),
+          sublabel: `${platformSummary.totalTenantsCount} TOTAL TENANTS`,
+        },
+      ];
+    }
+
+    return [
+      {
+        id: 'volume',
+        eyebrow: isSuperAdmin ? 'SANDBOX VOLUME' : "TONIGHT'S VOLUME",
+        value: formatPhpCurrency(nightTotalVolumePhp),
+        sublabel: `${activeBoothCount} / ${gmBooths.length} BOOTHS ACTIVE`,
+      },
+      {
+        id: 'open_tabs',
+        eyebrow: 'OPEN TAB BALANCE',
+        value: formatPhpCurrency(openTabBalancePhp),
+        sublabel: `${openBoothCount} OPEN BOOTH${openBoothCount === 1 ? '' : 'S'}`,
+      },
+      {
+        id: 'avg_spend',
+        eyebrow: 'AVG BOOTH SPEND',
+        value: formatPhpCurrency(avgBoothSpendPhp),
+        sublabel: 'PER ACTIVE BOOTH',
+      },
+      {
+        id: 'comps',
+        eyebrow: 'COMPS TONIGHT',
+        value: formatPhpCurrency(approvedCompsTotalPhp),
+        sublabel: `${approvedCompsCount} COMP${approvedCompsCount === 1 ? '' : 'S'} APPROVED`,
+      },
+      {
+        id: 'nix_split',
+        eyebrow: 'NIX FEE SPLIT (2.5%)',
+        value: formatPhpCurrency(nixFeeSplitPhp),
+        sublabel: 'NET PARTNER SHARE',
+      },
+    ];
+  }, [
+    activeBoothCount,
+    approvedCompsCount,
+    approvedCompsTotalPhp,
+    avgBoothSpendPhp,
+    gmBooths.length,
+    isRestrictedGm,
+    isSuperAdmin,
+    nightTotalVolumePhp,
+    nixFeeSplitPhp,
+    openBoothCount,
+    openTabBalancePhp,
+    platformSummary.activeTenantsCount,
+    platformSummary.totalFeeCutPhp,
+    platformSummary.totalGrossVolumePhp,
+    platformSummary.totalPlatformEarningsPhp,
+    platformSummary.totalSetupFeesPhp,
+    platformSummary.totalTenantsCount,
+    superAdminScope,
+    tickets,
+  ]);
+
+  const activeKpiSlide = ownerKpiSlides[kpiIndex] ?? ownerKpiSlides[0];
+
+  // Trigger champagne-gold shockwave pulse whenever tonight's volume increases
+  useEffect(() => {
+    if (prevVolumeRef.current === null) {
+      prevVolumeRef.current = nightTotalVolumePhp;
+      return;
+    }
+    if (nightTotalVolumePhp > prevVolumeRef.current) {
+      setVolumePulseKey((k) => k + 1);
+    }
+    prevVolumeRef.current = nightTotalVolumePhp;
+  }, [nightTotalVolumePhp]);
+
+  // Per-server stats (assigned booths, live ratings, closed booths, total VIP sales)
+  const serverRosterStats = useMemo(() => {
+    return activeServerProfiles.map((server) => {
+      const boothList = isDemoVenue
+        ? INTERPOL_GM_BOOTH_CODES
+        : gmBooths.map((b) => b.code);
+      const assignedCodes = boothList.filter(
+        (code) => resolveBoothServer(code).key === server.key
+      );
+
+      // Compute VIP sales attributed either by ticket.staff_name OR by booth assignment
+      const serverBoothSet = new Set(assignedCodes);
+      let salesPhp = 0;
+      let ticketCount = 0;
+      const itemMap = new Map<string, { name: string; qty: number; totalPhp: number }>();
+      let biggestTicket: { amountPhp: number; tableCode: string; ticketRef: string } | null = null;
+      const countedTicketKeys = new Set<string>();
+
+      for (const t of tickets) {
+        const statusLower = String(t.status || '').toLowerCase();
+        if (['canceled', 'cancelled', 'void'].includes(statusLower)) continue;
+        const staffMatch =
+          resolveFloorServer(t.staff_name).key === server.key ||
+          String(t.staff_name || '').trim().toLowerCase() === server.fullName.toLowerCase() ||
+          String(t.staff_name || '').trim().toLowerCase() === server.name.toLowerCase();
+        const boothMatch = serverBoothSet.has(normalizeBoothCode(t.table_id));
+        if (staffMatch || boothMatch) {
+          const key = t.idempotency_key || t.id;
+          if (!countedTicketKeys.has(key)) {
+            countedTicketKeys.add(key);
+            ticketCount += 1;
+            const ticketTotal = t.items.reduce(
+              (sum, item) => sum + item.qty * item.unit_price_php,
+              0
+            );
+            salesPhp += ticketTotal;
+            const tableCode = normalizeBoothCode(t.table_id) || t.table_id || 'VIP';
+            if (!biggestTicket || ticketTotal > biggestTicket.amountPhp) {
+              biggestTicket = {
+                amountPhp: ticketTotal,
+                tableCode,
+                ticketRef: String(t.id || key).slice(0, 8).toUpperCase(),
+              };
+            }
+            for (const item of t.items) {
+              const itemName = item.name || item.sku_id || 'Bottle';
+              const prev = itemMap.get(itemName) || { name: itemName, qty: 0, totalPhp: 0 };
+              prev.qty += item.qty;
+              prev.totalPhp += item.qty * item.unit_price_php;
+              itemMap.set(itemName, prev);
+            }
+          }
+        }
+      }
+
+      const itemsSold = Array.from(itemMap.values()).sort((a, b) => b.totalPhp - a.totalPhp);
+
+      // Include base booth spend for booths assigned to this server
+      for (const code of assignedCodes) {
+        const table = tablesWithLiveSpend.find((t) => normalizeBoothCode(t.code) === code);
+        if (table) {
+          salesPhp += table.baseSpendPhp;
+        }
+      }
+
+      const liveClosedCount = assignedCodes.filter((code) => {
+        if (settledTabs[code]) return true;
+        const boothTickets = tickets.filter(
+          (t) => normalizeBoothCode(t.table_id) === code
+        );
+        return (
+          boothTickets.length > 0 &&
+          boothTickets.every((t) =>
+            ['settled', 'paid', 'closed'].includes(String(t.status || '').toLowerCase())
+          )
+        );
+      }).length;
+
+      const ratingSummary = getServerRatingSummary(server.key);
+
+      return {
+        server,
+        assignedCodes,
+        salesPhp,
+        ticketCount,
+        itemsSold,
+        biggestTicket,
+        closedBoothsCount: isDemoVenue ? server.baseClosedBooths + liveClosedCount : liveClosedCount,
+        ratingSummary,
+      };
+    }).sort(
+      (a, b) =>
+        b.salesPhp - a.salesPhp || b.ratingSummary.average - a.ratingSummary.average
+    );
+  }, [activeServerProfiles, floorAssignments, getServerRatingSummary, isDemoVenue, settledTabs, tablesWithLiveSpend, tickets]);
+
+  // Drawer drag handlers
+  const handleDrawerPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    if ((e.target as HTMLElement)?.closest('[data-no-drawer-drag="true"]')) return;
+    const stageHeight = stageRef.current?.clientHeight || 580;
+    const maxTranslateY = Math.max(180, stageHeight - DRAWER_PEEK_HEIGHT);
+    const baseTranslateY = drawerSnap === 'peek' ? maxTranslateY : 0;
+    dragRef.current = {
+      pointerId: e.pointerId,
+      startY: e.clientY,
+      baseTranslateY,
+      maxTranslateY,
+      moved: false,
+    };
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore
+    }
+  };
+
+  const handleDrawerPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const drag = dragRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    const dy = e.clientY - drag.startY;
+    if (Math.abs(dy) > 7) {
+      drag.moved = true;
+    }
+    if (drag.moved) {
+      const nextY = Math.max(0, Math.min(drag.maxTranslateY, drag.baseTranslateY + dy));
+      setDrawerDragY(nextY);
+    }
+  };
+
+  const handleDrawerPointerEnd = (e: React.PointerEvent<HTMLDivElement>) => {
+    const drag = dragRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    const dy = e.clientY - drag.startY;
+    const { moved, maxTranslateY } = drag;
+    const isCancel = e.type === 'pointercancel';
+    dragRef.current = null;
+    try {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // Ignore
+    }
+    setDrawerDragY(null);
+    if (moved) {
+      suppressClickUntilRef.current = Date.now() + 240;
+    }
+    if (isCancel || !moved) return;
+
+    const threshold = Math.min(60, maxTranslateY * 0.18);
+    if (drawerSnap === 'expanded') {
+      if (dy > threshold) {
+        setAssignBrushServerKey(null);
+        setDrawerSnap('peek');
+      } else {
+        setDrawerSnap('expanded');
+      }
+    } else {
+      setDrawerSnap(dy < -threshold ? 'expanded' : 'peek');
+    }
+  };
+
+  const handleDrawerHandleClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    if ((e.target as HTMLElement)?.closest('[data-no-drawer-drag="true"]')) return;
+    if (Date.now() < suppressClickUntilRef.current) return;
+    setDrawerSnap((prev) => {
+      const next = prev === 'peek' ? 'expanded' : 'peek';
+      if (next === 'peek') {
+        setAssignBrushServerKey(null);
+      }
+      return next;
+    });
+  };
+
+  // Swipeable Amber KPI Orb (unified mouse/touch pointer drag + Mac trackpad horizontal wheel)
+  const cycleKpi = (delta: number) => {
+    setKpiIndex((prev) => (prev + delta + ownerKpiSlides.length) % ownerKpiSlides.length);
+  };
+
+  const HOLD_ARM_DELAY_MS = 400;
+  const RECONCILE_HOLD_DURATION_MS = 1500;
+  const IGNITION_HOLD_DURATION_MS = 1800;
+
+  const cancelOpenHold = () => {
+    if (openHoldRafRef.current !== null) {
+      cancelAnimationFrame(openHoldRafRef.current);
+      openHoldRafRef.current = null;
+    }
+    openHoldStartRef.current = null;
+    setIsHoldingOpenOrb(false);
+    setIgnitionCountdownLabel(null);
+    if (!openHoldCompletedRef.current) {
+      setOpenHoldProgress(0);
+    }
+  };
+
+  const handleOrbPointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    didHoldRef.current = false;
+    orbDragRef.current = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      moved: false,
+    };
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore synthetic capture failures
+    }
+
+    if ((nightlyPhase === 'ready' || nightlyPhase === 'open') && !topPendingComp && onChangeNightlyPhase) {
+      openHoldCompletedRef.current = false;
+      setOpenHoldProgress(0);
+      openHoldStartRef.current = performance.now();
+
+      const step = (now: number) => {
+        if (openHoldStartRef.current === null) return;
+        const elapsed = now - openHoldStartRef.current;
+
+        if (nightlyPhase === 'ready') {
+          if (elapsed >= 120) {
+            didHoldRef.current = true;
+            setIsHoldingOpenOrb(true);
+            const pct = Math.min(1, (elapsed - 120) / IGNITION_HOLD_DURATION_MS);
+            setOpenHoldProgress(pct);
+            if (pct < 0.33) setIgnitionCountdownLabel('3');
+            else if (pct < 0.66) setIgnitionCountdownLabel('2');
+            else if (pct < 0.96) setIgnitionCountdownLabel('1');
+            else setIgnitionCountdownLabel('Open!');
+
+            if (pct >= 1) {
+              openHoldCompletedRef.current = true;
+              openHoldStartRef.current = null;
+              openHoldRafRef.current = null;
+              orbSuppressClickUntilRef.current = Date.now() + 450;
+              setTimeout(() => {
+                setIsHoldingOpenOrb(false);
+                setOpenHoldProgress(0);
+                setIgnitionCountdownLabel(null);
+                void onChangeNightlyPhase('open');
+                onToast('Night is Live!', 'success');
+              }, 260);
+              return;
+            }
+          }
+          openHoldRafRef.current = requestAnimationFrame(step);
+          return;
+        }
+
+        // Live Open orb: wait HOLD_ARM_DELAY_MS (~400ms) before arming hold ring so quick taps stay clean
+        if (elapsed >= HOLD_ARM_DELAY_MS) {
+          didHoldRef.current = true;
+          setIsHoldingOpenOrb(true);
+          const pct = Math.min(1, (elapsed - HOLD_ARM_DELAY_MS) / RECONCILE_HOLD_DURATION_MS);
+          setOpenHoldProgress(pct);
+          if (pct >= 1) {
+            openHoldCompletedRef.current = true;
+            openHoldStartRef.current = null;
+            openHoldRafRef.current = null;
+            setIsHoldingOpenOrb(false);
+            setOpenHoldProgress(0);
+            orbSuppressClickUntilRef.current = Date.now() + 450;
+            void onChangeNightlyPhase('reconciliation');
+            setDrawerSnap('peek');
+            onToast('Closing mode active — tap Bar Sales CSV or pull drawer up.', 'info');
+            return;
+          }
+        }
+        openHoldRafRef.current = requestAnimationFrame(step);
+      };
+      openHoldRafRef.current = requestAnimationFrame(step);
+    }
+  };
+
+  const handleOrbPointerMove = (e: React.PointerEvent<HTMLButtonElement>) => {
+    const drag = orbDragRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    const dx = e.clientX - drag.startX;
+    const dy = e.clientY - drag.startY;
+    if (!drag.moved && (Math.abs(dx) > 8 || Math.abs(dy) > 8)) {
+      drag.moved = true;
+      cancelOpenHold();
+    }
+    if (drag.moved && nightlyPhase === 'open' && Math.abs(dx) > Math.abs(dy)) {
+      setOrbDragOffsetX(Math.max(-28, Math.min(28, dx * 0.45)));
+    }
+  };
+
+  const handleOrbPointerEnd = (e: React.PointerEvent<HTMLButtonElement>) => {
+    const hadHeld = didHoldRef.current;
+    cancelOpenHold();
+    const drag = orbDragRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    const dx = e.clientX - drag.startX;
+    const wasMoved = drag.moved;
+    const isCancel = e.type === 'pointercancel';
+    orbDragRef.current = null;
+    try {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // Ignore
+    }
+    setOrbDragOffsetX(0);
+
+    if (hadHeld) {
+      e.preventDefault();
+      orbSuppressClickUntilRef.current = Date.now() + 350;
+      return;
+    }
+
+    if (wasMoved) {
+      orbSuppressClickUntilRef.current = Date.now() + 240;
+      if (!isCancel && nightlyPhase === 'open') {
+        if (dx < -32) {
+          cycleKpi(1);
+        } else if (dx > 32) {
+          cycleKpi(-1);
+        }
+      }
+    }
+  };
+
+  const handleOrbWheel = (e: React.WheelEvent<HTMLDivElement>) => {
+    if (nightlyPhase !== 'open' || topPendingComp) return;
+    if (Math.abs(e.deltaX) <= Math.abs(e.deltaY)) return;
+    if (Math.abs(e.deltaX) <= 22) return;
+
+    e.stopPropagation();
+    const now = Date.now();
+    if (now < orbWheelCooldownUntilRef.current) return;
+    orbWheelCooldownUntilRef.current = now + 320;
+
+    if (e.deltaX > 0) {
+      cycleKpi(1);
+    } else {
+      cycleKpi(-1);
+    }
+  };
+
+  const handleOrbClick = (e: React.MouseEvent<HTMLButtonElement>) => {
+    if (didHoldRef.current || Date.now() < orbSuppressClickUntilRef.current) {
+      e.preventDefault();
+      didHoldRef.current = false;
+      return;
+    }
+    if (nightlyPhase === 'pre_open') {
+      if (onChangeNightlyPhase) {
+        void onChangeNightlyPhase('staff_assignments');
+      }
+      setDrawerSnap('peek');
+      return;
+    }
+    if (nightlyPhase === 'staff_assignments') {
+      setDrawerTab('assignments');
+      setDrawerSnap('expanded');
+      return;
+    }
+    if (nightlyPhase === 'reconciliation') {
+      setDrawerSnap('expanded');
+      return;
+    }
+    if (isReadyPhase) {
+      return;
+    }
+    if (topPendingComp) {
+      onOpenLegacyOps();
+      return;
+    }
+    cycleKpi(1);
+  };
+
+  const handleQuickAssignFromMap = async (boothCode: string, serverKey: FloorServerKey) => {
+    const server = resolveFloorServer(serverKey);
+    await onAssignBooth(boothCode, serverKey);
+    setQuickMapBoothCode(null);
+    onToast(`Assigned ${boothCode} to ${server.name}`, 'success');
+  };
+
+  const handleAssignFromDrawer = async (serverKey: FloorServerKey) => {
+    if (!drawerAssignTarget) return;
+    const server = resolveFloorServer(serverKey);
+    if (drawerAssignTarget.kind === 'booth') {
+      await onAssignBooth(drawerAssignTarget.code, serverKey);
+      onToast(`Assigned ${drawerAssignTarget.code} to ${server.name}`, 'success');
+    } else {
+      await onAssignSection(drawerAssignTarget.boothCodes, serverKey);
+      onToast(`Assigned ${drawerAssignTarget.label} to ${server.name}`, 'success');
+    }
+    setDrawerAssignTarget(null);
+  };
+
+  const handleStaffStripTap = (serverKey: FloorServerKey) => {
+    if (drawerSnap === 'expanded') {
+      // One-tap paint-brush assignment mode inside expanded drawer
+      setDrawerAssignTarget(null);
+      setAssignBrushServerKey((prev) => {
+        const next = prev === serverKey ? null : serverKey;
+        if (next) {
+          setDrawerTab('assignments');
+        }
+        return next;
+      });
+      return;
+    }
+
+    // Peek mode: highlight server's tables on the Floor Map stage above
+    setQuickMapBoothCode(null);
+    setHighlightedServerKey((prev) => {
+      const next = prev === serverKey ? null : serverKey;
+      if (next) {
+        setStageMode('map');
+      }
+      return next;
+    });
+  };
+
+  const handleDrawerBoothTap = async (code: string) => {
+    if (assignBrushServerKey) {
+      const server = resolveFloorServer(assignBrushServerKey);
+      await onAssignBooth(code, assignBrushServerKey);
+      onToast(`Assigned ${code} to ${server.name}`, 'success');
+      return;
+    }
+    setDrawerAssignTarget({
+      kind: 'booth',
+      code,
+      label: `Booth ${code}`,
+    });
+  };
+
+  const handleDrawerSectionTap = async (
+    sectionId: string,
+    label: string,
+    boothCodes: string[]
+  ) => {
+    if (assignBrushServerKey) {
+      const server = resolveFloorServer(assignBrushServerKey);
+      await onAssignSection(boothCodes, assignBrushServerKey);
+      onToast(`Assigned ${label} to ${server.name}`, 'success');
+      return;
+    }
+    setDrawerAssignTarget({
+      kind: 'section',
+      sectionId,
+      label,
+      boothCodes,
+    });
+  };
+
+  const activeBrushServer = assignBrushServerKey
+    ? resolveFloorServer(assignBrushServerKey)
+    : null;
+  const isDragging = drawerDragY !== null;
+  const isDrawerBodyVisible = drawerSnap === 'expanded' || isDragging;
+  const drawerTransform = isDragging
+    ? `translate3d(0, ${drawerDragY.toFixed(1)}px, 0)`
+    : drawerSnap === 'peek'
+      ? `translate3d(0, calc(100% - ${DRAWER_PEEK_HEIGHT}px), 0)`
+      : 'translate3d(0, 0, 0)';
+
+  const gmBoothByCode = useMemo(
+    () => new Map(gmBooths.map((b) => [b.code, b])),
+    [gmBooths]
+  );
+
+  return (
+    <div
+      ref={stageRef}
+      className="relative flex-1 min-h-0 overflow-hidden bg-transparent select-none"
+    >
+      {/* =================================================================== */}
+      {/* LAYER 1: CENTER STAGE — VOLUME ORB <-> INTERACTIVE FLOOR MAP        */}
+      {/* =================================================================== */}
+      <div
+        aria-hidden={drawerSnap === 'expanded' && !isDragging}
+        className="absolute inset-x-0 top-0 bottom-[128px] z-10 flex flex-col items-center justify-center px-4 bg-transparent"
+      >
+        {/* FIXED-HEIGHT STAGE VIEWPORT (LOCKS TOGGLE PILL TO IDENTICAL COORDINATES) */}
+        <div className="relative w-full h-[308px] min-h-[308px] flex items-center justify-center">
+          {/* MODE A: RICH SOLID AMBER OWNER KPI HERO ORB (SWIPEABLE + TAP TO CYCLE) */}
+          <div
+            onWheel={handleOrbWheel}
+            className={`absolute inset-0 flex flex-col items-center justify-center px-1 text-center transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+              stageMode === 'volume'
+                ? 'opacity-100 scale-100 pointer-events-auto'
+                : 'opacity-0 scale-90 pointer-events-none'
+            }`}
+          >
+            <div className="relative flex items-center justify-center">
+              {/* Stage-Specific Ambient Breathing Halo */}
+              {nightlyPhase === 'open' && topPendingComp ? (
+                <>
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute w-52 h-52 rounded-full border-2 border-amber-300/85 shadow-[0_0_44px_rgba(245,158,11,0.55)] staff-page-sonar"
+                  />
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute w-52 h-52 rounded-full border border-amber-200/70 staff-page-sonar"
+                    style={{ animationDelay: '0.65s' }}
+                  />
+                </>
+              ) : nightlyPhase === 'pre_open' ? (
+                <>
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute w-[228px] h-[228px] rounded-full border border-purple-400/45 shadow-[0_0_54px_rgba(139,92,246,0.38)]"
+                  />
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute w-[248px] h-[248px] rounded-full bg-[radial-gradient(circle,rgba(139,92,246,0.22)_0%,rgba(91,33,182,0.08)_55%,transparent_74%)] blur-md"
+                  />
+                </>
+              ) : nightlyPhase === 'staff_assignments' ? (
+                <>
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute w-[228px] h-[228px] rounded-full border border-cyan-300/45 shadow-[0_0_54px_rgba(6,182,212,0.38)]"
+                  />
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute w-[248px] h-[248px] rounded-full bg-[radial-gradient(circle,rgba(6,182,212,0.22)_0%,rgba(2,132,199,0.08)_55%,transparent_74%)] blur-md"
+                  />
+                </>
+              ) : isReadyPhase ? (
+                <>
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute w-[228px] h-[228px] rounded-full border border-rose-400/65 shadow-[0_0_54px_rgba(244,63,94,0.45)] animate-pulse"
+                  />
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute w-[248px] h-[248px] rounded-full bg-[radial-gradient(circle,rgba(244,63,94,0.24)_0%,rgba(249,115,22,0.1)_55%,transparent_74%)] blur-md animate-pulse"
+                  />
+                </>
+              ) : nightlyPhase === 'reconciliation' ? (
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none absolute w-[228px] h-[228px] rounded-full border border-amber-300/30 shadow-[0_0_48px_rgba(217,155,78,0.24)]"
+                />
+              ) : (
+                <>
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute w-[228px] h-[228px] rounded-full border border-amber-300/45 shadow-[0_0_54px_rgba(245,158,11,0.38)] amber-halo-breathe"
+                  />
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute w-[248px] h-[248px] rounded-full bg-[radial-gradient(circle,rgba(245,158,11,0.22)_0%,rgba(217,119,6,0.08)_55%,transparent_74%)] blur-md amber-halo-breathe"
+                  />
+                </>
+              )}
+
+              {/* Hold-to-Reconcile Progress Ring During Open Stage */}
+              {nightlyPhase === 'open' && isHoldingOpenOrb && openHoldProgress > 0 && (
+                <svg
+                  viewBox="0 0 220 220"
+                  aria-hidden="true"
+                  className="pointer-events-none absolute w-[224px] h-[224px] -rotate-90 z-20"
+                >
+                  <circle
+                    cx="110"
+                    cy="110"
+                    r="104"
+                    fill="none"
+                    stroke="rgba(251,191,36,0.95)"
+                    strokeWidth="4"
+                    strokeLinecap="round"
+                    strokeDasharray={2 * Math.PI * 104}
+                    strokeDashoffset={(2 * Math.PI * 104) * (1 - openHoldProgress)}
+                  />
+                </svg>
+              )}
+
+              {volumePulseKey > 0 && nightlyPhase === 'open' && (
+                <span
+                  key={`gm-pulse-${volumePulseKey}`}
+                  aria-hidden="true"
+                  className="pointer-events-none absolute w-52 h-52 rounded-full border-2 border-amber-200/85 shadow-[0_0_42px_rgba(251,191,36,0.55)] gm-volume-shockwave"
+                />
+              )}
+
+              {/* Stage-Aware Central Hero Orb */}
+              <button
+                type="button"
+                onPointerDown={handleOrbPointerDown}
+                onPointerMove={handleOrbPointerMove}
+                onPointerUp={handleOrbPointerEnd}
+                onPointerCancel={handleOrbPointerEnd}
+                onClick={handleOrbClick}
+                onDragStart={(e) => e.preventDefault()}
+                style={{ touchAction: 'none', userSelect: 'none' }}
+                aria-label={`Nightly stage: ${nightlyPhase}`}
+                className={`relative z-10 w-52 h-52 rounded-full overflow-hidden flex flex-col items-center justify-center px-5 hover:brightness-105 active:scale-95 transition-all duration-200 select-none ${
+                  nightlyPhase === 'pre_open'
+                    ? 'bg-gradient-to-b from-[#4C1D95] via-[#2E1065] to-[#160836] border border-purple-300/45 shadow-[inset_0_2px_18px_rgba(255,255,255,0.28),0_0_48px_rgba(124,58,237,0.45)] cursor-pointer'
+                    : nightlyPhase === 'staff_assignments'
+                      ? 'bg-gradient-to-b from-[#06B6D4] via-[#0284C7] to-[#0F3F66] border border-cyan-200/55 shadow-[inset_0_2px_18px_rgba(255,255,255,0.35),0_0_48px_rgba(6,182,212,0.42)] cursor-pointer'
+                      : nightlyPhase === 'reconciliation'
+                        ? 'bg-[#07050F] border border-amber-300/30 shadow-[0_0_44px_rgba(217,155,78,0.28)] cursor-pointer'
+                        : isReadyPhase
+                          ? 'bg-gradient-to-b from-orange-500 via-amber-600 to-rose-700 border border-rose-300/60 shadow-[inset_0_2px_18px_rgba(255,255,255,0.4),0_0_52px_rgba(244,63,94,0.42)] cursor-pointer'
+                          : 'bg-gradient-to-b from-amber-400 via-amber-500 to-amber-700 border border-amber-200/50 shadow-[inset_0_2px_18px_rgba(255,255,255,0.45),0_0_48px_rgba(245,158,11,0.45)] cursor-grab active:cursor-grabbing'
+                }`}
+              >
+                {/* Luminous Top Specular Dome Highlight (non-moon stages) */}
+                {nightlyPhase !== 'reconciliation' && (
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_50%_8%,rgba(255,255,255,0.34)_0%,rgba(254,243,199,0.08)_38%,transparent_64%)]"
+                  />
+                )}
+
+                {nightlyPhase === 'pre_open' ? (
+                  <div className="relative z-10 gm-kpi-fade flex flex-col items-center justify-center gap-1">
+                    <span className="text-[9.5px] font-extrabold uppercase tracking-[0.2em] text-purple-200/90">
+                      PRE-OPEN
+                    </span>
+                    <span className="font-display font-extrabold text-[24px] leading-tight text-white tabular-nums drop-shadow-sm mt-0.5">
+                      {previousDayStats && !isRestrictedGm
+                        ? formatPhpCurrency(previousDayStats.volumePhp)
+                        : 'Ready to Begin?'}
+                    </span>
+                    <span className="mt-1 text-[9.5px] font-extrabold uppercase tracking-[0.15em] text-purple-200/80">
+                      {previousDayStats && !isRestrictedGm
+                        ? `PREV NIGHT • ${previousDayStats.activeBooths} BOOTHS`
+                        : 'PREV NIGHT • ₱0'}
+                    </span>
+                    <span className="mt-2 text-[9px] font-extrabold uppercase tracking-[0.18em] text-amber-300">
+                      TAP TO START
+                    </span>
+                  </div>
+                ) : nightlyPhase === 'staff_assignments' ? (
+                  <div className="relative z-20 pointer-events-none gm-kpi-fade flex flex-col items-center justify-center gap-1">
+                    <span className="font-display font-extrabold text-[22px] leading-tight text-white drop-shadow-sm">
+                      Staff Assignment
+                    </span>
+                    <span className="mt-2 text-[9px] font-extrabold uppercase tracking-[0.18em] text-white">
+                      TAP TO OPEN ROSTER
+                    </span>
+                  </div>
+                ) : nightlyPhase === 'reconciliation' ? (
+                  <>
+                    {/* Astronomical Waning Crescent Moon SVG (Borrowed from Staff Clock-Out Orb) */}
+                    <svg
+                      viewBox="0 0 192 192"
+                      aria-hidden="true"
+                      className="pointer-events-none absolute inset-0 w-full h-full z-[6]"
+                    >
+                      <defs>
+                        <clipPath id="gm-lunar-sphere">
+                          <circle cx="96" cy="96" r="95" />
+                        </clipPath>
+                        <linearGradient id="gm-lunar-lit" x1="0%" y1="12%" x2="45%" y2="88%">
+                          <stop offset="0%" stopColor="#E6AF65" />
+                          <stop offset="45%" stopColor="#D99B4E" />
+                          <stop offset="100%" stopColor="#8C5319" />
+                        </linearGradient>
+                        <linearGradient id="gm-lunar-rim-stroke" x1="0%" y1="50%" x2="100%" y2="50%">
+                          <stop offset="0%" stopColor="#F3C67A" stopOpacity="0.82" />
+                          <stop offset="28%" stopColor="#D99B4E" stopOpacity="0.4" />
+                          <stop offset="68%" stopColor="#8B5CF6" stopOpacity="0.16" />
+                          <stop offset="100%" stopColor="#07050F" stopOpacity="0.5" />
+                        </linearGradient>
+                        <radialGradient id="gm-terminator-shadow" cx="56%" cy="50%" r="54%">
+                          <stop offset="0%" stopColor="#07050F" stopOpacity="0.99" />
+                          <stop offset="72%" stopColor="#07050F" stopOpacity="0.96" />
+                          <stop offset="88%" stopColor="#1B100A" stopOpacity="0.68" />
+                          <stop offset="100%" stopColor="#07050F" stopOpacity="0" />
+                        </radialGradient>
+                        <filter id="gm-terminator-feather" x="-20%" y="-20%" width="140%" height="140%">
+                          <feGaussianBlur stdDeviation="7.5" />
+                        </filter>
+                      </defs>
+
+                      <g clipPath="url(#gm-lunar-sphere)">
+                        <rect x="0" y="0" width="192" height="192" fill="#07050F" />
+                        <circle cx="96" cy="96" r="95" fill="url(#gm-lunar-lit)" />
+                        <g opacity="0.28" fill="#5C340D">
+                          <ellipse cx="24" cy="54" rx="14" ry="9" transform="rotate(-22 24 54)" />
+                          <circle cx="14" cy="88" r="10" />
+                          <ellipse cx="26" cy="118" rx="12" ry="8" transform="rotate(18 26 118)" />
+                          <circle cx="38" cy="34" r="6" />
+                          <circle cx="18" cy="138" r="7" />
+                        </g>
+                        <ellipse
+                          cx="125"
+                          cy="96"
+                          rx="92"
+                          ry="110"
+                          fill="#07050F"
+                          filter="url(#gm-terminator-feather)"
+                        />
+                        <rect x="38" y="0" width="154" height="192" fill="url(#gm-terminator-shadow)" />
+                      </g>
+                      <circle
+                        cx="96"
+                        cy="96"
+                        r="95"
+                        fill="none"
+                        stroke="url(#gm-lunar-rim-stroke)"
+                        strokeWidth="2"
+                      />
+                    </svg>
+
+                    <div className="relative z-20 flex flex-col items-center justify-center gap-1 pl-3 gm-kpi-fade">
+                      <span className="text-[9.5px] font-extrabold uppercase tracking-[0.2em] text-amber-200/85">
+                        RECONCILE
+                      </span>
+                      <span className="font-display font-extrabold text-[24px] leading-tight text-white tabular-nums drop-shadow-[0_2px_8px_rgba(0,0,0,0.95)]">
+                        {isRestrictedGm
+                          ? 'Closing Ops'
+                          : formatPhpCurrency(nightTotalVolumePhp)}
+                      </span>
+                      <span className="text-[9.5px] font-extrabold uppercase tracking-[0.16em] text-amber-200/80">
+                        {shiftStatus === 'RECONCILED' ? 'BAR CSV READY' : 'CLOSING LEDGER'}
+                      </span>
+                    </div>
+                  </>
+                ) : isReadyPhase ? (
+                  <div className="relative z-20 pointer-events-none flex flex-col items-center justify-center gap-1">
+                    {ignitionCountdownLabel ? (
+                      <div
+                        key={ignitionCountdownLabel}
+                        className="relative z-20 pointer-events-none nix-countdown-pop flex flex-col items-center justify-center gap-1"
+                      >
+                        <span className="font-display font-extrabold text-4xl leading-none text-white tabular-nums drop-shadow-sm">
+                          {ignitionCountdownLabel}
+                        </span>
+                        <span className="text-[9.5px] font-extrabold uppercase tracking-[0.18em] text-white/95 mt-1">
+                          Starting Night
+                        </span>
+                      </div>
+                    ) : (
+                      <div className="gm-kpi-fade flex flex-col items-center justify-center gap-1">
+                        <span className="font-display font-extrabold text-[28px] leading-tight text-white drop-shadow-sm">
+                          Ready?
+                        </span>
+                        <span className="mt-2 text-[9.5px] font-extrabold uppercase tracking-[0.18em] text-white/95">
+                          Push to Start
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                ) : isHoldingOpenOrb ? (
+                  <div className="relative z-10 gm-kpi-fade flex flex-col items-center justify-center gap-1">
+                    <span className="text-[10px] font-extrabold uppercase tracking-[0.2em] text-white">
+                      CLOSING NIGHT
+                    </span>
+                    <span className="font-display font-extrabold text-[28px] leading-none text-white tabular-nums">
+                      {Math.round(openHoldProgress * 100)}%
+                    </span>
+                    <span className="text-[9.5px] font-extrabold uppercase tracking-[0.16em] text-white/90">
+                      HOLD FOR RECONCILE
+                    </span>
+                  </div>
+                ) : topPendingComp ? (
+                  <div
+                    key={`pending-comp-${topPendingComp.id}`}
+                    className="relative z-10 gm-kpi-fade flex flex-col items-center justify-center gap-1"
+                  >
+                    <span className="inline-flex items-center gap-1.5 text-[10px] font-extrabold uppercase tracking-[0.2em] text-white drop-shadow-sm">
+                      <span className="w-1.5 h-1.5 rounded-full bg-white animate-ping" />
+                      COMP • {topPendingComp.tableCode}
+                    </span>
+                    <span className="font-display font-extrabold text-[28px] leading-none tracking-tight text-white tabular-nums drop-shadow-sm mt-0.5">
+                      {formatPhpCurrency(topPendingComp.discountAmountPhp)}
+                    </span>
+                    <span className="max-w-[152px] text-[9.5px] font-extrabold uppercase tracking-[0.14em] text-white/90 truncate drop-shadow-sm mt-0.5">
+                      {topPendingComp.requestedBy} • TAP TO REVIEW
+                    </span>
+                    {pendingCompCount > 1 && (
+                      <span className="mt-1 px-2 py-0.5 rounded-full bg-black/20 text-[9px] font-extrabold text-white tabular-nums">
+                        +{pendingCompCount - 1} more pending
+                      </span>
+                    )}
+                  </div>
+                ) : (
+                  <>
+                    <div
+                      key={activeKpiSlide.id}
+                      style={{
+                        transform:
+                          orbDragOffsetX !== 0
+                            ? `translate3d(${orbDragOffsetX.toFixed(1)}px, 0, 0)`
+                            : undefined,
+                      }}
+                      className={`relative z-10 flex flex-col items-center justify-center gap-1 ${
+                        orbDragOffsetX !== 0 ? 'transition-none' : 'gm-kpi-fade'
+                      }`}
+                    >
+                      <span className="text-[9.5px] font-extrabold uppercase tracking-[0.2em] text-white/90 drop-shadow-sm">
+                        {activeKpiSlide.eyebrow}
+                      </span>
+
+                      <span className="font-display font-extrabold text-[30px] leading-none tracking-tight text-white tabular-nums drop-shadow-sm mt-0.5">
+                        {activeKpiSlide.value}
+                      </span>
+
+                      <span className="mt-1 text-[10px] font-extrabold uppercase tracking-[0.15em] text-white/90 tabular-nums drop-shadow-sm">
+                        {activeKpiSlide.sublabel}
+                      </span>
+                    </div>
+
+                    {/* KPI Indicator Dots + Hold Hint */}
+                    <div
+                      aria-hidden="true"
+                      className="absolute bottom-4 inset-x-0 z-10 flex flex-col items-center justify-center gap-1"
+                    >
+                      <div className="flex items-center justify-center gap-1.5">
+                        {ownerKpiSlides.map((slide, idx) => (
+                          <span
+                            key={slide.id}
+                            className={`h-1.5 rounded-full transition-all duration-200 ${
+                              idx === kpiIndex
+                                ? 'w-3.5 bg-white shadow-[0_0_8px_rgba(255,255,255,0.85)]'
+                                : 'w-1.5 bg-white/40'
+                            }`}
+                          />
+                        ))}
+                      </div>
+                      <span className="text-[7.5px] font-extrabold uppercase tracking-[0.16em] text-white/70">
+                        Hold to Reconcile
+                      </span>
+                    </div>
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+
+          {/* MODE B: INTERACTIVE DARK-OBSIDIAN MEZZANINE VIP ARCHITECTURAL FLOOR MAP */}
+          <div
+            className={`absolute inset-0 flex flex-col items-center justify-center transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+              stageMode === 'map'
+                ? 'opacity-100 scale-100 pointer-events-auto'
+                : 'opacity-0 scale-95 pointer-events-none'
+            }`}
+          >
+            {/* Clean Floor Map Header */}
+            <div className="w-full flex items-center justify-between gap-2 mb-1.5 px-1">
+              <div className="min-w-0">
+                <span className="text-[9.5px] font-extrabold uppercase tracking-[0.2em] text-amber-300/90 block">
+                  Mezzanine VIP Floor Map
+                </span>
+                <span className="text-[10.5px] text-purple-200/75 truncate block">
+                  {highlightedServerKey
+                    ? `Showing ${resolveFloorServer(highlightedServerKey).name}'s booths`
+                    : 'Tap any of the 7 VIP booths to reassign server'}
+                </span>
+              </div>
+
+              {highlightedServerKey && (
+                <button
+                  type="button"
+                  onClick={() => setHighlightedServerKey(null)}
+                  className="shrink-0 px-2.5 py-0.5 rounded-full bg-white/[0.06] border border-purple-400/25 text-[10px] font-bold text-purple-200 hover:text-white"
+                >
+                  All
+                </button>
+              )}
+            </div>
+
+            {/* Architectural Interpol Mezzanine VIP SVG (#090612) */}
+            <div className="flex-1 min-h-0 w-full flex items-center justify-center">
+              <svg
+                viewBox="0 0 360 450"
+                preserveAspectRatio="xMidYMid meet"
+                role="img"
+                aria-label="Interpol Cebu Mezzanine VIP GM floor map"
+                className="h-full w-auto max-w-full select-none"
+              >
+                <defs>
+                  <radialGradient id="gmMezzDjGlow" cx="39%" cy="8%" r="48%">
+                    <stop offset="0%" stopColor="#A855F7" stopOpacity="0.4" />
+                    <stop offset="48%" stopColor="#6D28D9" stopOpacity="0.12" />
+                    <stop offset="100%" stopColor="#090612" stopOpacity="0" />
+                  </radialGradient>
+                </defs>
+
+                <rect
+                  x="6"
+                  y="6"
+                  width="348"
+                  height="438"
+                  rx="18"
+                  fill="#090612"
+                  stroke="rgba(245,158,11,0.28)"
+                  strokeWidth="1.4"
+                />
+                <rect x="6" y="6" width="348" height="230" rx="18" fill="url(#gmMezzDjGlow)" />
+                <rect
+                  x="14"
+                  y="14"
+                  width="332"
+                  height="422"
+                  rx="12"
+                  fill="#0D0919"
+                  stroke="rgba(255,255,255,0.06)"
+                  strokeWidth="1"
+                />
+
+                {/* DJ Booth (Top-Center Neon Violet) */}
+                <path
+                  d="M 104 20 L 178 20 L 178 56 L 164 68 L 118 68 L 104 56 Z"
+                  fill="#150C2B"
+                  stroke="#C084FC"
+                  strokeWidth="1.6"
+                />
+                <text
+                  x="141"
+                  y="51"
+                  textAnchor="middle"
+                  fill="#F3E8FF"
+                  fontSize="11"
+                  fontWeight="800"
+                  letterSpacing="2"
+                >
+                  DJ
+                </text>
+
+                {/* Landmarks: FEMALE CR, MEZZANINE, INTERPOL, BAR, MALE CR, STAIRS, WALK WAY */}
+                <rect
+                  x="272"
+                  y="20"
+                  width="70"
+                  height="44"
+                  rx="6"
+                  fill="#120C22"
+                  stroke="rgba(148,163,184,0.22)"
+                />
+                <text
+                  x="307"
+                  y="45"
+                  textAnchor="middle"
+                  fill="rgba(203,213,225,0.65)"
+                  fontSize="7.5"
+                  fontWeight="700"
+                >
+                  FEMALE CR
+                </text>
+
+                <image
+                  href="/interpol-logo.png"
+                  x="52"
+                  y="198"
+                  width="148"
+                  height="60"
+                  preserveAspectRatio="xMidYMid meet"
+                  opacity="0.35"
+                  aria-label="Interpol"
+                  style={{ pointerEvents: 'none', userSelect: 'none' }}
+                />
+
+                <line x1="236" y1="84" x2="236" y2="396" stroke="rgba(251,191,36,0.5)" strokeWidth="1.5" />
+                <line x1="265" y1="84" x2="265" y2="366" stroke="rgba(217,70,239,0.58)" strokeWidth="1.8" />
+                <text
+                  x="251"
+                  y="232"
+                  textAnchor="middle"
+                  fill="rgba(233,213,255,0.52)"
+                  fontSize="8.8"
+                  fontWeight="800"
+                  letterSpacing="2.4"
+                  transform="rotate(90 251 232)"
+                >
+                  MEZZANINE
+                </text>
+
+                <rect
+                  x="264"
+                  y="374"
+                  width="31"
+                  height="54"
+                  rx="5"
+                  fill="#150E26"
+                  stroke="rgba(251,191,36,0.45)"
+                />
+                <text x="279.5" y="404" textAnchor="middle" fill="#FDE68A" fontSize="8.2" fontWeight="800">
+                  BAR
+                </text>
+
+                <rect
+                  x="301"
+                  y="382"
+                  width="41"
+                  height="48"
+                  rx="6"
+                  fill="#120C22"
+                  stroke="rgba(148,163,184,0.22)"
+                />
+                <text x="321.5" y="404" textAnchor="middle" fill="rgba(203,213,225,0.65)" fontSize="7" fontWeight="700">
+                  MALE
+                </text>
+                <text x="321.5" y="414" textAnchor="middle" fill="rgba(203,213,225,0.65)" fontSize="7" fontWeight="700">
+                  CR
+                </text>
+
+                <rect
+                  x="22"
+                  y="354"
+                  width="48"
+                  height="76"
+                  rx="6"
+                  fill="#120C22"
+                  stroke="rgba(251,191,36,0.34)"
+                />
+                {[366, 376, 386, 396, 406].map((sy) => (
+                  <line key={sy} x1="26" y1={sy} x2="66" y2={sy} stroke="rgba(255,255,255,0.12)" strokeWidth="1" />
+                ))}
+                <text x="46" y="422" textAnchor="middle" fill="rgba(226,232,240,0.72)" fontSize="7.6" fontWeight="800">
+                  STAIRS
+                </text>
+
+                <line x1="74" y1="396" x2="236" y2="396" stroke="rgba(251,191,36,0.42)" strokeWidth="1.3" />
+                <text
+                  x="160"
+                  y="420"
+                  textAnchor="middle"
+                  fill="rgba(226,232,240,0.6)"
+                  fontSize="8.4"
+                  fontWeight="800"
+                  letterSpacing="2"
+                >
+                  WALK WAY
+                </text>
+
+                {/* 7 Interactive VIP Booth Nodes */}
+                {INTERPOL_MEZZANINE_VIP_BOOTHS.map((spec) => {
+                  const booth = gmBoothByCode.get(spec.code);
+                  if (!booth) return null;
+                  const isHighlighted =
+                    highlightedServerKey !== null &&
+                    booth.assignedServer.key === highlightedServerKey;
+                  const isDimmed =
+                    highlightedServerKey !== null &&
+                    booth.assignedServer.key !== highlightedServerKey;
+                  const isSelectedForAssign = quickMapBoothCode === booth.code;
+                  const isOwners = spec.code === "OWNER'S TABLE";
+
+                  const fill = isSelectedForAssign
+                    ? 'rgba(229, 184, 105, 0.34)'
+                    : isHighlighted
+                      ? isOwners
+                        ? 'rgba(229, 184, 105, 0.28)'
+                        : 'rgba(168, 85, 247, 0.34)'
+                      : booth.hasPendingPage
+                        ? 'rgba(217, 70, 239, 0.28)'
+                        : isOwners
+                          ? '#161108'
+                          : booth.isSettled
+                            ? 'rgba(16, 185, 129, 0.22)'
+                            : booth.isActive
+                              ? 'rgba(139, 92, 246, 0.22)'
+                              : 'rgba(255, 255, 255, 0.04)';
+
+                  const stroke = isSelectedForAssign || isHighlighted
+                    ? '#F7DC9E'
+                    : booth.hasPendingPage
+                      ? '#E879F9'
+                      : isOwners
+                        ? '#E5B869'
+                        : booth.isSettled
+                          ? '#34D399'
+                          : booth.isActive
+                            ? '#A855F7'
+                            : 'rgba(168, 85, 247, 0.34)';
+
+                  const dotFill = booth.hasPendingPage
+                    ? '#E879F9'
+                    : booth.hasReady
+                      ? '#34D399'
+                      : booth.hasPouring
+                        ? '#FBBF24'
+                        : booth.isSettled || booth.isActive
+                          ? '#34D399'
+                          : '#64748B';
+
+                  return (
+                    <g
+                      key={spec.code}
+                      role="button"
+                      tabIndex={0}
+                      aria-label={`${spec.name} assigned to ${booth.assignedServer.name}. Tap to reassign.`}
+                      onClick={() =>
+                        setQuickMapBoothCode((prev) => (prev === booth.code ? null : booth.code))
+                      }
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          setQuickMapBoothCode((prev) => (prev === booth.code ? null : booth.code));
+                        }
+                      }}
+                      style={{ opacity: isDimmed ? 0.3 : 1 }}
+                      className="cursor-pointer transition-opacity duration-200"
+                    >
+                      <rect
+                        x={spec.svgX}
+                        y={spec.svgY}
+                        width={spec.svgW}
+                        height={spec.svgH}
+                        rx="9"
+                        fill={fill}
+                        stroke={stroke}
+                        strokeWidth={
+                          isSelectedForAssign || isHighlighted ? '2.2' : isOwners ? '1.8' : '1.4'
+                        }
+                      />
+                      {isOwners && (
+                        <path
+                          d={`M ${spec.svgX + 6.5} ${spec.svgY + 11.2} L ${spec.svgX + 5.5} ${spec.svgY + 7.0} L ${spec.svgX + 7.8} ${spec.svgY + 8.9} L ${spec.svgX + 9.3} ${spec.svgY + 6.5} L ${spec.svgX + 10.8} ${spec.svgY + 8.9} L ${spec.svgX + 13.1} ${spec.svgY + 7.0} L ${spec.svgX + 12.1} ${spec.svgY + 11.2} Z`}
+                          fill="#E5B869"
+                        />
+                      )}
+                      <circle
+                        cx={spec.svgX + spec.svgW - 9}
+                        cy={spec.svgY + 9}
+                        r="3.2"
+                        fill={dotFill}
+                      />
+                      <text
+                        x={spec.svgX + spec.svgW / 2}
+                        y={spec.svgY + (isOwners ? 25 : 22)}
+                        textAnchor="middle"
+                        fill={isOwners ? '#F7DC9E' : '#FFFFFF'}
+                        fontSize={isOwners ? '8.4' : '10.2'}
+                        fontWeight="800"
+                      >
+                        {spec.shortLabel}
+                      </text>
+                      <text
+                        x={spec.svgX + spec.svgW / 2}
+                        y={spec.svgY + (isOwners ? 41 : 37)}
+                        textAnchor="middle"
+                        fill={isOwners ? '#F5D28E' : '#FDE68A'}
+                        fontSize="8.2"
+                        fontWeight="700"
+                      >
+                        {booth.assignedServer.name}
+                      </text>
+                    </g>
+                  );
+                })}
+              </svg>
+            </div>
+
+            {/* Quick Two-Tap Assign Server Pill Bar (Anchored Overlay so Stage Height Stays Locked) */}
+            <div
+              className={`absolute inset-x-0 bottom-0 z-20 transition-all duration-200 ease-out ${
+                quickMapBoothCode
+                  ? 'opacity-100 translate-y-0 pointer-events-auto'
+                  : 'opacity-0 translate-y-2 pointer-events-none'
+              }`}
+            >
+              {quickMapBoothCode && (
+                <div className="rounded-2xl bg-[#160d2d]/95 border border-amber-300/35 px-3 py-2.5 shadow-[0_12px_32px_rgba(0,0,0,0.75)] backdrop-blur-md space-y-2">
+                  <div className="flex items-center justify-between text-[10px]">
+                    <span className="font-extrabold uppercase tracking-wider text-amber-200">
+                      Assign {quickMapBoothCode} Server
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setQuickMapBoothCode(null)}
+                      className="text-purple-300/75 hover:text-white font-semibold"
+                    >
+                      Close
+                    </button>
+                  </div>
+                  <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+                    {activeServerProfiles.length === 0 ? (
+                      <span className="text-[11px] text-purple-300/70 py-1">
+                        No staff members in venue roster yet
+                      </span>
+                    ) : (
+                      activeServerProfiles.map((server) => {
+                        const current = resolveBoothServer(quickMapBoothCode).key === server.key;
+                        return (
+                          <button
+                            key={server.key}
+                            type="button"
+                            onClick={() => void handleQuickAssignFromMap(quickMapBoothCode, server.key)}
+                            className={`shrink-0 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full border text-[11px] font-bold transition-all active:scale-95 ${
+                              current
+                                ? 'bg-amber-400/20 border-amber-300/70 text-amber-100'
+                                : 'bg-white/[0.05] hover:bg-purple-500/25 border-purple-400/25 text-purple-100'
+                            }`}
+                          >
+                            <ServerAvatar
+                              server={server}
+                              size="xs"
+                              failedAvatars={failedAvatars}
+                              onAvatarError={handleAvatarError}
+                            />
+                            <span>{server.name}</span>
+                          </button>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+
+        {/* LIVE OWNER ALERTS: COMP REQUESTS & ESCALATIONS BEYOND GM */}
+        {!isRestrictedGm && (pendingCompCount > 0 || pendingEscalations.length > 0) && (
+          <div
+            onClick={() => {
+              if (pendingCompRequests.length > 0) {
+                setCompReviewIndex(0);
+                setCompReviewModalOpen(true);
+              }
+            }}
+            className={`mb-3 w-full max-w-[360px] rounded-xl bg-amber-500/15 border border-amber-400/55 px-3 py-2 flex items-center justify-between gap-2 text-left shadow-[0_0_24px_rgba(245,158,11,0.25)] ${
+              pendingCompRequests.length > 0 ? 'cursor-pointer hover:bg-amber-500/20 transition-colors' : ''
+            }`}
+          >
+            <div className="min-w-0">
+              <span className="text-[10px] font-extrabold uppercase tracking-[0.14em] text-amber-200 block">
+                Owner Alert • Action Required
+              </span>
+              <span className="text-[11px] text-amber-100/90 block truncate">
+                {pendingCompCount > 0
+                  ? `${pendingCompCount} Comp Request${pendingCompCount === 1 ? '' : 's'}`
+                  : ''}
+                {pendingCompCount > 0 && pendingEscalations.length > 0 ? ' • ' : ''}
+                {pendingEscalations.length > 0
+                  ? `${pendingEscalations.length} Escalation (${pendingEscalations[0]?.table_code})`
+                  : ''}
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              {pendingCompCount > 0 && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setCompReviewIndex(0);
+                    setCompReviewModalOpen(true);
+                  }}
+                  className="px-2.5 py-1 rounded-lg bg-amber-400 hover:bg-amber-300 text-[#140D04] text-[10px] font-extrabold uppercase tracking-wider cursor-pointer transition-colors"
+                >
+                  Review
+                </button>
+              )}
+              {pendingEscalations.length > 0 && onAcknowledgeEscalation && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void onAcknowledgeEscalation(pendingEscalations[0]);
+                  }}
+                  className="px-2.5 py-1 rounded-lg bg-white/15 hover:bg-white/25 text-white text-[10px] font-extrabold uppercase tracking-wider cursor-pointer"
+                >
+                  Resolve
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Ready-to-Export Master EOD CSV Signal When Bar Completes Reconciliation */}
+        {shiftStatus === 'RECONCILED' && onFinalizeMasterEodCsv && (
+          <div className="mt-3 w-full max-w-[360px] rounded-2xl bg-gradient-to-r from-emerald-950/90 via-[#152019]/90 to-[#1F170A]/90 border border-emerald-400/55 shadow-[0_0_32px_rgba(52,211,153,0.24)] px-3.5 py-2.5 flex items-center justify-between gap-2.5">
+            <div className="text-left min-w-0">
+              <span className="flex items-center gap-1.5 text-[10px] font-extrabold uppercase tracking-[0.16em] text-emerald-200">
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse shrink-0" />
+                Bar Reconciled • Ready to Finalize Master EOD CSV
+              </span>
+              <span className="block text-[10px] text-emerald-100/75 truncate mt-0.5">
+                Approved by {barReconciledBy || 'Bar Lead'} • Auto-emails Owner &amp; GM
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={onFinalizeMasterEodCsv}
+              className="shrink-0 px-3 py-1.5 rounded-xl bg-gradient-to-r from-[#C8963E] via-[#E5B869] to-[#B8842E] text-[#140D04] font-display font-extrabold text-[10px] uppercase tracking-wider shadow-[0_0_16px_rgba(229,184,105,0.35)] hover:brightness-110 active:scale-95 transition-all cursor-pointer"
+            >
+              Export CSV
+            </button>
+          </div>
+        )}
+
+        {/* PERSISTENT FIXED-POSITION STAGE TOGGLE PILL (HIDDEN IN RECONCILE) */}
+        {nightlyPhase !== 'reconciliation' && (
+        <button
+          type="button"
+          onClick={() => {
+            if (stageMode === 'volume') {
+              setStageMode('map');
+            } else {
+              setQuickMapBoothCode(null);
+              setHighlightedServerKey(null);
+              setStageMode('volume');
+            }
+          }}
+          className="mt-4 inline-flex items-center justify-center gap-1.5 min-w-[118px] px-4 py-1.5 rounded-full bg-white/[0.06] hover:bg-amber-500/15 active:scale-95 border border-amber-300/30 text-[11px] font-bold tracking-wide text-amber-100/90 shadow-[0_6px_22px_rgba(0,0,0,0.45)] transition-all"
+        >
+          {stageMode === 'volume' ? (
+            <>
+              <svg
+                className="w-3.5 h-3.5 text-amber-300/90"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                viewBox="0 0 24 24"
+                aria-hidden="true"
+              >
+                <path
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  d="M9 20l-5.447-2.724A1 1 0 013 16.382V5.618a1 1 0 011.447-.894L9 7m0 13l6-3m-6 3V7m6 10l4.553 2.276A1 1 0 0021 18.382V7.618a1 1 0 00-.553-.894L15 4m0 13V4m0 0L9 7"
+                />
+              </svg>
+              <span>Floor Map</span>
+            </>
+          ) : (
+            <>
+              <svg
+                className="w-3.5 h-3.5 text-amber-300/90"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.2"
+                viewBox="0 0 24 24"
+                aria-hidden="true"
+              >
+                <path strokeLinecap="round" strokeLinejoin="round" d="M10.5 19.5L3 12m0 0l7.5-7.5M3 12h18" />
+              </svg>
+              <span>Return</span>
+            </>
+          )}
+        </button>
+        )}
+      </div>
+
+      {/* =================================================================== */}
+      {/* LAYER 2: GRAB-STYLE BOTTOM DRAWER (PEEK STAFF STRIP <-> EXPANDED)   */}
+      {/* =================================================================== */}
+      <div
+        style={{ transform: drawerTransform }}
+        className={`absolute inset-x-0 top-1 bottom-0 z-20 flex flex-col rounded-t-[28px] bg-gradient-to-b from-[#1a0f33] via-plum to-midnight border-t border-x border-amber-300/30 shadow-[0_-18px_52px_rgba(0,0,0,0.85),0_-2px_28px_rgba(245,158,11,0.14)] overflow-hidden ${
+          isDragging
+            ? 'transition-none'
+            : 'transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]'
+        }`}
+      >
+        {/* ALWAYS-VISIBLE GRAB HANDLE + HORIZONTAL ON-SHIFT STAFF STRIP */}
+        <div
+          role="region"
+          aria-label="GM roster and floor assignments drawer handle"
+          onPointerDown={handleDrawerPointerDown}
+          onPointerMove={handleDrawerPointerMove}
+          onPointerUp={handleDrawerPointerEnd}
+          onPointerCancel={handleDrawerPointerEnd}
+          onClick={handleDrawerHandleClick}
+          style={{ touchAction: 'none', userSelect: 'none' }}
+          className="shrink-0 pt-2.5 pb-3.5 cursor-grab active:cursor-grabbing select-none"
+        >
+          {/* Centered Gold-Tinted Pill Grab Handle */}
+          <div className="flex justify-center pb-2">
+            <span className="w-10 h-1 rounded-full bg-amber-300/40" aria-hidden="true" />
+          </div>
+
+          {drawerSnap === 'expanded' && shiftStatus === 'RECONCILED' && onFinalizeMasterEodCsv && (
+            <div
+              data-no-drawer-drag="true"
+              className="mx-4 mb-3 rounded-2xl bg-gradient-to-r from-emerald-950/95 via-[#131F18] to-[#1D150A] border border-emerald-400/55 p-3 flex items-center justify-between gap-3 shadow-[0_0_24px_rgba(52,211,153,0.18)]"
+            >
+              <div className="min-w-0">
+                <span className="block text-[10.5px] font-extrabold uppercase tracking-[0.14em] text-emerald-200">
+                  Bar Reconciled • Ready to Finalize Master EOD CSV
+                </span>
+                <span className="block text-[10.5px] text-purple-200/75 mt-0.5">
+                  Bar ledger locked by {barReconciledBy || 'Bar Lead'}. Tap to generate &amp; email Owner + GM.
+                </span>
+              </div>
+              <button
+                type="button"
+                data-no-drawer-drag="true"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onFinalizeMasterEodCsv();
+                }}
+                className="shrink-0 px-3.5 py-2 rounded-xl bg-gradient-to-r from-[#C8963E] via-[#E5B869] to-[#B8842E] text-[#140D04] font-display font-extrabold text-[10.5px] uppercase tracking-wider shadow-[0_0_18px_rgba(229,184,105,0.35)] hover:brightness-110 active:scale-95 transition-all cursor-pointer"
+              >
+                Finalize CSV
+              </button>
+            </div>
+          )}
+
+          {nightlyPhase === 'reconciliation' ? (
+            <div
+              data-no-drawer-drag="true"
+              onPointerDown={(e) => e.stopPropagation()}
+              className="mx-4 my-2"
+            >
+              <button
+                type="button"
+                data-no-drawer-drag="true"
+                disabled={shiftStatus !== 'RECONCILED'}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (shiftStatus === 'RECONCILED') {
+                    onFinalizeMasterEodCsv?.();
+                  }
+                }}
+                className={`w-full py-3.5 px-4 rounded-2xl border flex flex-col items-center justify-center gap-1 transition-all ${
+                  shiftStatus === 'RECONCILED'
+                    ? 'bg-emerald-950/20 hover:bg-emerald-950/30 border-emerald-500/40 shadow-[0_0_24px_rgba(16,185,129,0.18)] cursor-pointer active:scale-[0.98]'
+                    : 'bg-[#1A1429] border-amber-500/30 shadow-[0_0_24px_rgba(245,158,11,0.12)] cursor-not-allowed'
+                }`}
+              >
+                <span className="inline-flex items-center justify-center gap-2 font-display font-extrabold text-sm tracking-wide text-white">
+                  <svg
+                    className={`w-4 h-4 shrink-0 ${
+                      shiftStatus === 'RECONCILED' ? 'text-emerald-400' : 'text-amber-400'
+                    }`}
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    viewBox="0 0 24 24"
+                    aria-hidden="true"
+                  >
+                    <path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z" />
+                    <path d="M14 2v4a2 2 0 0 0 2 2h4" />
+                    <path d="M8 13h2" />
+                    <path d="M14 13h2" />
+                    <path d="M8 17h2" />
+                    <path d="M14 17h2" />
+                  </svg>
+                  <span>Nightly Sales Report</span>
+                </span>
+
+                {shiftStatus === 'RECONCILED' ? (
+                  <span className="inline-flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-[0.16em] text-emerald-400">
+                    <span className="w-2 h-2 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(16,185,129,0.9)]" />
+                    <span>Ready</span>
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-[0.16em] text-amber-400">
+                    <span className="w-2 h-2 rounded-full bg-amber-400 animate-pulse" />
+                    <span>Pending</span>
+                  </span>
+                )}
+              </button>
+            </div>
+          ) : (
+            <>
+              <div className="px-4 flex items-center justify-between gap-2 mb-2">
+                {drawerSnap === 'expanded' && activeBrushServer ? (
+                  <span className="text-[10px] font-extrabold tracking-wide text-amber-300 truncate">
+                    Assigning {activeBrushServer.name} • Tap any booth or section
+                  </span>
+                ) : (
+                  <span className="text-[10px] font-extrabold uppercase tracking-[0.2em] text-purple-200/80">
+                    On-Shift Staff Roster
+                  </span>
+                )}
+
+                {drawerSnap === 'expanded' && activeBrushServer && (
+                  <button
+                    type="button"
+                    data-no-drawer-drag="true"
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setAssignBrushServerKey(null);
+                    }}
+                    className="shrink-0 px-2 py-0.5 rounded-full bg-amber-400/20 border border-amber-300/50 text-[9.5px] font-extrabold text-amber-200"
+                  >
+                    Done
+                  </button>
+                )}
+              </div>
+
+              {/* Horizontal Scrollable On-Shift Staff Strip */}
+              <div
+                data-no-drawer-drag="true"
+                onPointerDown={(e) => e.stopPropagation()}
+                className="flex items-center gap-2 overflow-x-auto no-scrollbar px-4 py-0.5"
+              >
+                {serverRosterStats.map(({ server, assignedCodes, ratingSummary }) => {
+                  const isPaintActive =
+                    drawerSnap === 'expanded' && assignBrushServerKey === server.key;
+                  const isPeekHighlighted =
+                    drawerSnap === 'peek' && highlightedServerKey === server.key;
+                  const isSelected = isPaintActive || isPeekHighlighted;
+                  const visibleCodes = assignedCodes.slice(0, 2);
+                  const extraCodes = Math.max(0, assignedCodes.length - visibleCodes.length);
+
+                  return (
+                    <button
+                      key={server.key}
+                      type="button"
+                      data-no-drawer-drag="true"
+                      aria-pressed={isSelected}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleStaffStripTap(server.key);
+                      }}
+                      className={`shrink-0 flex items-center gap-2.5 pl-2 pr-3 py-2 rounded-2xl border text-left transition-all active:scale-95 ${
+                        isPaintActive
+                          ? 'ring-2 ring-amber-400 bg-amber-500/10 border-amber-300/70 shadow-[0_0_20px_rgba(251,191,36,0.28)]'
+                          : isPeekHighlighted
+                            ? 'bg-amber-500/18 border-amber-300/70 shadow-[0_0_20px_rgba(251,191,36,0.25)]'
+                            : 'bg-white/[0.045] hover:bg-white/[0.08] border-purple-400/20'
+                      }`}
+                    >
+                      <ServerAvatar
+                        server={server}
+                        size="md"
+                        failedAvatars={failedAvatars}
+                        onAvatarError={handleAvatarError}
+                      />
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          <span className="font-display font-extrabold text-xs text-white leading-none">
+                            {server.name}
+                          </span>
+                          <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-amber-300 tabular-nums">
+                            ★ {ratingSummary.average.toFixed(1)}
+                          </span>
+                        </div>
+                        <div className="mt-1 flex items-center gap-1">
+                          {visibleCodes.length > 0 ? (
+                            <>
+                              {visibleCodes.map((code) => (
+                                <span
+                                  key={code}
+                                  className="px-1.5 py-0.5 rounded-md bg-purple-500/25 border border-purple-400/30 text-[9px] font-extrabold text-purple-100 leading-none"
+                                >
+                                  {code}
+                                </span>
+                              ))}
+                              {extraCodes > 0 && (
+                                <span className="text-[9px] font-bold text-purple-300/80 tabular-nums">
+                                  +{extraCodes}
+                                </span>
+                              )}
+                            </>
+                          ) : (
+                            <span className="text-[9px] font-semibold text-purple-300/60">
+                              Floating
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </>
+          )}
+        </div>
+
+        {/* ================================================================= */}
+        {/* EXPANDED BODY: HIDDEN IN PEEK MODE SO ZERO TABS EVER CLIP         */}
+        {/* ================================================================= */}
+        <div
+          aria-hidden={!isDrawerBodyVisible}
+          className={`relative flex-1 min-h-0 flex flex-col bg-midnight/45 overflow-hidden transition-opacity duration-200 ${
+            isDrawerBodyVisible
+              ? 'opacity-100 pointer-events-auto'
+              : 'opacity-0 pointer-events-none'
+          }`}
+        >
+          {/* --------------------------------------------------------------- */}
+          {/* STAGE 4: RECONCILIATION DRAWER (STAFF NUMBERS + BAR CSV + END)  */}
+          {/* --------------------------------------------------------------- */}
+          {nightlyPhase === 'reconciliation' ? (
+            <div className="flex-1 min-h-0 overflow-y-auto thin-scroll px-4 pb-6 space-y-3">
+              {/* Top Summary: Total Sales Breakdown */}
+              <div className="rounded-2xl bg-gradient-to-br from-[#1b1136] via-plum to-midnight border border-amber-400/35 p-3.5 space-y-2.5 tabular-nums">
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <span className="text-[9.5px] font-extrabold uppercase tracking-[0.18em] text-amber-300 block">
+                      Total Sales Breakdown
+                    </span>
+                    <span className="font-display font-extrabold text-2xl text-white block mt-0.5">
+                      {isRestrictedGm ? 'Restricted' : formatPhpCurrency(nightTotalVolumePhp)}
+                    </span>
+                  </div>
+                  <div className="text-right text-[10px] text-purple-200/80">
+                    <span className="block font-bold">
+                      {tickets.filter((t) => !['canceled', 'cancelled', 'void'].includes(String(t.status || '').toLowerCase())).length} Orders
+                    </span>
+                    <span className="block text-amber-300/90 font-bold">
+                      {isRestrictedGm ? `${approvedCompsCount} Comps` : `${formatPhpCurrency(approvedCompsTotalPhp)} Comps`}
+                    </span>
+                  </div>
+                </div>
+
+                {!isRestrictedGm && (
+                  <div className="grid grid-cols-3 gap-1.5 pt-2 border-t border-white/10">
+                    <div className="rounded-xl bg-black/30 border border-cyan-400/25 px-2.5 py-1.5">
+                      <span className="text-[8.5px] font-bold uppercase text-cyan-300 block">
+                        InstaPay
+                      </span>
+                      <span className="font-display font-extrabold text-xs text-white">
+                        {formatPhpCurrency(
+                          Object.values(settledTabs)
+                            .filter((r) => r.method === 'instapay' || r.method === 'gcash')
+                            .reduce((s, r) => s + r.amountPaidPhp, 0)
+                        )}
+                      </span>
+                    </div>
+                    <div className="rounded-xl bg-black/30 border border-emerald-400/25 px-2.5 py-1.5">
+                      <span className="text-[8.5px] font-bold uppercase text-emerald-300 block">
+                        Cash
+                      </span>
+                      <span className="font-display font-extrabold text-xs text-white">
+                        {formatPhpCurrency(
+                          Object.values(settledTabs)
+                            .filter((r) => r.method === 'cash')
+                            .reduce((s, r) => s + r.amountPaidPhp, 0)
+                        )}
+                      </span>
+                    </div>
+                    <div className="rounded-xl bg-black/30 border border-fuchsia-400/25 px-2.5 py-1.5">
+                      <span className="text-[8.5px] font-bold uppercase text-fuchsia-300 block">
+                        Card POS
+                      </span>
+                      <span className="font-display font-extrabold text-xs text-white">
+                        {formatPhpCurrency(
+                          Object.values(settledTabs)
+                            .filter((r) => r.method === 'card_terminal')
+                            .reduce((s, r) => s + r.amountPaidPhp, 0)
+                        )}
+                      </span>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Per-Staff Sales Breakdown (Interactive Drilldown) */}
+              <div className="rounded-2xl bg-white/[0.035] border border-purple-500/20 p-3.5 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-[10px] font-extrabold uppercase tracking-[0.18em] text-amber-300">
+                    Per-Staff Sales Breakdown
+                  </span>
+                  <span className="text-[10px] text-purple-300/75">
+                    Tap staff for drilldown
+                  </span>
+                </div>
+                {serverRosterStats.length === 0 ? (
+                  <p className="text-xs text-purple-200/70 py-2 text-center">
+                    No staff roster recorded for this shift.
+                  </p>
+                ) : (
+                  <div className="space-y-2">
+                    {serverRosterStats.map(
+                      ({ server, assignedCodes, salesPhp, ticketCount, closedBoothsCount }, idx) => (
+                        <button
+                          key={server.key}
+                          type="button"
+                          onClick={() => setReconcileModalStaffIndex(idx)}
+                          className="w-full px-3 py-2.5 rounded-xl bg-black/30 hover:bg-white/[0.06] border border-white/10 hover:border-amber-400/35 flex items-center justify-between gap-2 text-left transition-all cursor-pointer"
+                        >
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <ServerAvatar
+                              server={server}
+                              size="sm"
+                              failedAvatars={failedAvatars}
+                              onAvatarError={handleAvatarError}
+                            />
+                            <div className="min-w-0">
+                              <p className="font-display font-extrabold text-xs text-white truncate">
+                                {server.fullName}
+                              </p>
+                              <p className="text-[10px] text-purple-300/75 truncate">
+                                {assignedCodes.length > 0 ? assignedCodes.join(', ') : 'No tables'} •{' '}
+                                {ticketCount} tickets • {closedBoothsCount} closed
+                              </p>
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-2 shrink-0">
+                            <span className="font-display font-extrabold text-xs text-amber-300 tabular-nums">
+                              {isRestrictedGm
+                                ? `${closedBoothsCount} closed`
+                                : formatPhpCurrency(salesPhp)}
+                            </span>
+                            <span className="text-[10px] text-purple-300/70">›</span>
+                          </div>
+                        </button>
+                      )
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* Bottom CTA: End Day */}
+              <button
+                type="button"
+                disabled={endingDay}
+                onClick={async () => {
+                  setEndingDay(true);
+                  try {
+                    await onEndDay?.({
+                      volumePhp: nightTotalVolumePhp,
+                      activeBooths: activeBoothCount,
+                    });
+                    setReconcileModalStaffIndex(null);
+                    setDrawerSnap('peek');
+                  } finally {
+                    setEndingDay(false);
+                  }
+                }}
+                className="w-full py-3 rounded-2xl bg-gradient-to-r from-[#C8963E] via-[#E5B869] to-[#B8842E] text-[#140D04] font-display font-extrabold text-xs uppercase tracking-wider shadow-[0_0_24px_rgba(229,184,105,0.3)] hover:brightness-110 active:scale-[0.99] transition-all cursor-pointer disabled:opacity-60"
+              >
+                {endingDay ? 'Closing Shift…' : 'End Day'}
+              </button>
+            </div>
+          ) : (
+            <>
+              {/* Compact Top Tab Toggle */}
+          <div className="shrink-0 px-4 pt-2 pb-2.5 flex flex-col gap-2">
+            {isSuperAdmin && (
+              <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-amber-500/10 border border-amber-300/35">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSuperAdminScope('platform');
+                    setKpiIndex(0);
+                  }}
+                  className={`py-1 px-2 rounded-lg text-[10px] font-extrabold uppercase tracking-wider transition-all ${
+                    superAdminScope === 'platform'
+                      ? 'bg-amber-400 text-[#140D04]'
+                      : 'text-amber-200/80 hover:text-white'
+                  }`}
+                >
+                  Platform Earnings
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSuperAdminScope('sandbox');
+                    setKpiIndex(0);
+                  }}
+                  className={`py-1 px-2 rounded-lg text-[10px] font-extrabold uppercase tracking-wider transition-all ${
+                    superAdminScope === 'sandbox'
+                      ? 'bg-purple-600 text-white'
+                      : 'text-purple-200/80 hover:text-white'
+                  }`}
+                >
+                  Demo Sandbox
+                </button>
+              </div>
+            )}
+
+            <div
+              className={`flex-1 grid ${isSuperAdmin ? 'grid-cols-3' : 'grid-cols-2'} p-1 rounded-2xl bg-midnight/90 border border-purple-500/20`}
+            >
+              <button
+                type="button"
+                onClick={() => setDrawerTab('assignments')}
+                className={`py-1.5 px-3 rounded-xl text-xs font-display font-bold transition-all ${
+                  drawerTab === 'assignments'
+                    ? 'bg-gradient-to-r from-amber-500/90 to-amber-400 text-midnight shadow-[0_2px_12px_rgba(245,158,11,0.35)]'
+                    : 'text-purple-200/75 hover:text-white'
+                }`}
+              >
+                Assignments
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setAssignBrushServerKey(null);
+                  setDrawerTab('ratings');
+                }}
+                className={`py-1.5 px-3 rounded-xl text-xs font-display font-bold transition-all ${
+                  drawerTab === 'ratings'
+                    ? 'bg-gradient-to-r from-amber-500/90 to-amber-400 text-midnight shadow-[0_2px_12px_rgba(245,158,11,0.35)]'
+                    : 'text-purple-200/75 hover:text-white'
+                }`}
+              >
+                Staff &amp; Ratings
+              </button>
+              {isSuperAdmin && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAssignBrushServerKey(null);
+                    setDrawerTab('tenants');
+                  }}
+                  className={`py-1.5 px-3 rounded-xl text-xs font-display font-bold transition-all ${
+                    drawerTab === 'tenants'
+                      ? 'bg-gradient-to-r from-amber-500/90 to-amber-400 text-midnight shadow-[0_2px_12px_rgba(245,158,11,0.35)]'
+                      : 'text-purple-200/75 hover:text-white'
+                  }`}
+                >
+                  Tenants
+                </button>
+              )}
+            </div>
+          </div>
+
+          {drawerTab === 'tenants' && isSuperAdmin && (
+            <div className="flex-1 min-h-0 overflow-y-auto thin-scroll px-4 pb-5">
+              <SuperAdminTenantsPanel
+                actorEmail={superAdminEmail || ''}
+                venues={platformVenues}
+                ledger={platformLedger}
+                onToggleFeatureFlag={toggleVenueFeatureFlag}
+                onUpdateVenueStatus={updateVenueStatus}
+                onUpdateVenuePricing={updateVenuePricing}
+                onDeleteTenant={deleteTenantVenue}
+                onToast={onToast}
+              />
+            </div>
+          )}
+
+          {/* --------------------------------------------------------------- */}
+          {/* TAB 1: FLOOR ASSIGNMENTS (ONE-TAP PAINT BRUSH OR PICKER)        */}
+          {/* --------------------------------------------------------------- */}
+          {drawerTab === 'assignments' && (
+            <div className="flex-1 min-h-0 overflow-y-auto thin-scroll px-4 pb-5 space-y-3">
+              {INTERPOL_FLOOR_SECTIONS.map((section) => {
+                const sectionServers = new Set(
+                  section.boothCodes.map((code) => resolveBoothServer(code).name)
+                );
+                const unifiedHost =
+                  sectionServers.size === 1 ? Array.from(sectionServers)[0] : 'Mixed';
+
+                return (
+                  <div
+                    key={section.id}
+                    className="rounded-2xl bg-white/[0.035] border border-purple-500/20 p-3.5 space-y-2.5"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <h3 className="font-display font-extrabold text-sm text-white leading-tight">
+                          {section.label}
+                        </h3>
+                        <p className="text-[10px] text-purple-300/75 mt-0.5">
+                          {section.subtitle} • {unifiedHost}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void handleDrawerSectionTap(
+                            section.id,
+                            section.label,
+                            section.boothCodes
+                          )
+                        }
+                        className={`shrink-0 px-2.5 py-1 rounded-full border text-[10px] font-extrabold transition-all active:scale-95 ${
+                          activeBrushServer
+                            ? 'bg-amber-400/25 hover:bg-amber-400/35 border-amber-300/70 text-amber-100 shadow-[0_0_12px_rgba(251,191,36,0.2)]'
+                            : 'bg-amber-500/15 hover:bg-amber-500/25 border-amber-300/40 text-amber-200'
+                        }`}
+                      >
+                        {activeBrushServer
+                          ? `Assign to ${activeBrushServer.name}`
+                          : 'Assign Section'}
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2">
+                      {section.boothCodes.map((code) => {
+                        const server = resolveBoothServer(code);
+                        const boothInfo = gmBooths.find((b) => b.code === code);
+                        const belongsToBrush =
+                          activeBrushServer !== null && server.key === activeBrushServer.key;
+                        return (
+                          <button
+                            key={code}
+                            type="button"
+                            onClick={() => void handleDrawerBoothTap(code)}
+                            className={`rounded-xl px-2.5 py-2 border flex items-center justify-between gap-2 text-left transition-all active:scale-[0.97] ${
+                              belongsToBrush
+                                ? 'bg-amber-500/15 border-amber-300/65 shadow-[0_0_14px_rgba(251,191,36,0.2)]'
+                                : activeBrushServer
+                                  ? 'bg-midnight/75 hover:bg-amber-500/12 border-purple-500/25 hover:border-amber-300/60'
+                                  : 'bg-midnight/75 hover:bg-velvet/80 border-purple-500/20 hover:border-amber-300/45'
+                            }`}
+                          >
+                            <div className="flex items-center gap-2 min-w-0">
+                              <ServerAvatar
+                                server={server}
+                                size="sm"
+                                failedAvatars={failedAvatars}
+                                onAvatarError={handleAvatarError}
+                              />
+                              <div className="min-w-0">
+                                <span className="font-display font-extrabold text-xs text-white block leading-none">
+                                  {code}
+                                </span>
+                                <span className="text-[10px] text-purple-200/80 block mt-0.5 truncate">
+                                  {server.name}
+                                </span>
+                              </div>
+                            </div>
+                            <span
+                              className={`w-2 h-2 rounded-full shrink-0 ${
+                                boothInfo?.dotClass ?? 'bg-emerald-400'
+                              }`}
+                            />
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })}
+
+              {/* Dynamic Bottom CTA: Confirm (Staff Assignment) vs Comp Approvals & Z-Read (Open) */}
+              {nightlyPhase === 'staff_assignments' ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAssignBrushServerKey(null);
+                    setDrawerSnap('peek');
+                    if (onChangeNightlyPhase) {
+                      void onChangeNightlyPhase('ready');
+                    }
+                    onToast('Staff assignments confirmed — hold orb to start night.', 'success');
+                  }}
+                  className="w-full py-3 rounded-2xl bg-gradient-to-r from-[#06B6D4] to-[#0284C7] text-white font-display font-extrabold text-xs uppercase tracking-wider shadow-[0_0_22px_rgba(6,182,212,0.35)] hover:brightness-110 active:scale-[0.99] transition-all cursor-pointer"
+                >
+                  Confirm
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={onOpenLegacyOps}
+                  className="w-full py-2.5 px-3.5 rounded-2xl bg-white/[0.03] hover:bg-white/[0.07] border border-purple-500/20 flex items-center justify-between text-xs font-bold text-purple-200 transition-colors"
+                >
+                  <span>Comp Approvals, 86 SKUs &amp; Shift Z-Read</span>
+                  <span className="text-amber-300 font-extrabold">
+                    {pendingCompCount > 0 ? `${pendingCompCount} Pending →` : 'Open →'}
+                  </span>
+                </button>
+              )}
+            </div>
+          )}
+
+          {/* --------------------------------------------------------------- */}
+          {/* TAB 2: STAFF & RATINGS LEADERBOARD (ZERO SPREADSHEET GRIDS)     */}
+          {/* --------------------------------------------------------------- */}
+          {drawerTab === 'ratings' && (
+            <div className="flex-1 min-h-0 overflow-y-auto thin-scroll px-4 pb-5 space-y-2.5">
+              {serverRosterStats.map(
+                ({ server, assignedCodes, salesPhp, closedBoothsCount, ratingSummary }) => (
+                  <div
+                    key={server.key}
+                    className="rounded-2xl bg-white/[0.035] border border-purple-500/20 p-3.5 flex items-center justify-between gap-3"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <ServerAvatar
+                        server={server}
+                        size="lg"
+                        failedAvatars={failedAvatars}
+                        onAvatarError={handleAvatarError}
+                      />
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          <h3 className="font-display font-extrabold text-sm text-white truncate">
+                            {server.name}
+                          </h3>
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-400/12 border border-amber-400/30 text-[11px] font-extrabold text-amber-300 tabular-nums">
+                            ★ {ratingSummary.average.toFixed(2)}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-purple-200/75 mt-0.5 truncate">
+                          {server.role} • {ratingSummary.count} ratings
+                          {ratingSummary.liveCount > 0 && (
+                            <span className="text-emerald-300 font-semibold">
+                              {' '}
+                              (+{ratingSummary.liveCount} tonight)
+                            </span>
+                          )}
+                        </p>
+                        <div className="mt-1.5 flex items-center flex-wrap gap-1">
+                          {assignedCodes.length > 0 ? (
+                            assignedCodes.map((code) => (
+                              <span
+                                key={code}
+                                className="px-1.5 py-0.5 rounded-md bg-purple-500/20 text-[9px] font-bold text-purple-200"
+                              >
+                                {code}
+                              </span>
+                            ))
+                          ) : (
+                            <span className="text-[10px] text-purple-300/55">No assigned tables</span>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="text-right shrink-0 tabular-nums">
+                      <span className="font-display font-extrabold text-sm text-white block">
+                        {formatPhpCurrency(salesPhp)}
+                      </span>
+                      <span className="text-[10px] font-semibold text-emerald-300/90 block mt-0.5">
+                        {closedBoothsCount} closed tonight
+                      </span>
+                    </div>
+                  </div>
+                )
+              )}
+
+              {/* Closed-Out Bills & Attached Card Terminal Slips */}
+              {Object.keys(settledTabs).length > 0 && (
+                <div className="rounded-2xl bg-white/[0.035] border border-purple-500/20 p-3.5 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10px] font-extrabold uppercase tracking-[0.18em] text-amber-300/90">
+                      Closed Bills &amp; Receipts
+                    </span>
+                    <span className="text-[10px] text-purple-300/70 tabular-nums">
+                      {Object.keys(settledTabs).length} settled
+                    </span>
+                  </div>
+                  <div className="space-y-1.5">
+                    {Object.values(settledTabs)
+                      .sort(
+                        (a, b) =>
+                          new Date(b.settledAt).getTime() - new Date(a.settledAt).getTime()
+                      )
+                      .map((rec) => (
+                        <div
+                          key={`${rec.tableCode}-${rec.settledAt}`}
+                          className="rounded-xl bg-midnight/85 border border-purple-500/20 px-2.5 py-2 flex items-center justify-between gap-2 text-xs tabular-nums"
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5">
+                              <span className="font-display font-extrabold text-white">
+                                {rec.tableCode}
+                              </span>
+                              <span className="font-bold text-emerald-300">
+                                {formatPhpCurrency(rec.amountPaidPhp)}
+                              </span>
+                            </div>
+                            <span className="text-[10px] text-purple-300/75 block truncate">
+                              {formatPaymentMethodLabel(rec.method)} • Ref {rec.referenceId}
+                            </span>
+                          </div>
+                          {rec.receiptImageUrl && (
+                            <button
+                              type="button"
+                              onClick={() => setInspectReceiptRecord(rec)}
+                              className="shrink-0 inline-flex items-center gap-1.5 pl-1 pr-2 py-1 rounded-xl bg-purple-500/20 hover:bg-purple-500/35 border border-purple-400/45 text-[10px] font-extrabold text-purple-100"
+                            >
+                              <img
+                                src={rec.receiptImageUrl}
+                                alt=""
+                                className="w-6 h-6 rounded-lg object-cover border border-purple-300/40"
+                              />
+                              <span>Receipt 🧾</span>
+                            </button>
+                          )}
+                        </div>
+                      ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+            </>
+          )}
+
+          {/* SLEEK SERVER SELECTOR SHEET OVERLAY (FOR SECTION / BOOTH ASSIGNMENT) */}
+          {drawerAssignTarget && (
+            <div className="absolute inset-0 z-30 bg-[#0c061a]/92 backdrop-blur-md flex flex-col justify-end p-4">
+              <div className="rounded-3xl bg-gradient-to-b from-[#1e123b] to-midnight border border-amber-300/35 p-4 space-y-3 shadow-[0_20px_54px_rgba(0,0,0,0.85)]">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <span className="text-[10px] font-extrabold uppercase tracking-[0.2em] text-amber-300 block">
+                      Live Floor Assignment
+                    </span>
+                    <h3 className="font-display font-extrabold text-base text-white">
+                      Select Server for {drawerAssignTarget.label}
+                    </h3>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setDrawerAssignTarget(null)}
+                    className="px-2.5 py-1 rounded-full bg-white/[0.08] text-xs font-bold text-purple-200 hover:text-white"
+                  >
+                    Cancel
+                  </button>
+                </div>
+
+                <div className="space-y-1.5">
+                  {activeServerProfiles.length === 0 ? (
+                    <p className="text-xs text-purple-200/75 py-4 text-center">
+                      No staff members added yet. Add staff in Settings → Team to assign tables.
+                    </p>
+                  ) : (
+                    activeServerProfiles.map((server) => {
+                      const ratingSummary = getServerRatingSummary(server.key);
+                      const isCurrent =
+                        drawerAssignTarget.kind === 'booth'
+                          ? resolveBoothServer(drawerAssignTarget.code).key === server.key
+                          : drawerAssignTarget.boothCodes.every(
+                              (code) => resolveBoothServer(code).key === server.key
+                            );
+
+                      return (
+                        <button
+                          key={server.key}
+                          type="button"
+                          onClick={() => void handleAssignFromDrawer(server.key)}
+                          className={`w-full rounded-2xl px-3 py-2.5 border flex items-center justify-between gap-2 transition-all active:scale-[0.98] ${
+                            isCurrent
+                              ? 'bg-amber-500/18 border-amber-300/65 text-white'
+                              : 'bg-white/[0.04] hover:bg-purple-500/20 border-purple-400/20 text-purple-100'
+                          }`}
+                        >
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <ServerAvatar
+                              server={server}
+                              size="sm"
+                              failedAvatars={failedAvatars}
+                              onAvatarError={handleAvatarError}
+                            />
+                            <div className="text-left min-w-0">
+                              <span className="font-display font-extrabold text-xs text-white block leading-none">
+                                {server.name}
+                              </span>
+                              <span className="text-[10px] text-purple-300/80 block mt-0.5">
+                                {server.role}
+                              </span>
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-2 shrink-0">
+                            <span className="text-[11px] font-bold text-amber-300 tabular-nums">
+                              ★ {ratingSummary.average.toFixed(1)}
+                            </span>
+                            {isCurrent && (
+                              <span className="px-2 py-0.5 rounded-full bg-amber-400/25 text-[9px] font-extrabold uppercase text-amber-200">
+                                Active
+                              </span>
+                            )}
+                          </div>
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+          {/* FULLSCREEN CARD RECEIPT INSPECTION LIGHTBOX */}
+          {inspectReceiptRecord?.receiptImageUrl && (
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label={`Card terminal slip for ${inspectReceiptRecord.tableCode}`}
+              onClick={() => setInspectReceiptRecord(null)}
+              className="fixed inset-0 z-50 bg-black/90 backdrop-blur-md p-4 flex flex-col items-center justify-center gap-3"
+            >
+              <div className="text-center">
+                <span className="text-[10px] uppercase tracking-[0.2em] font-extrabold text-amber-300 block">
+                  Card Terminal Receipt • {inspectReceiptRecord.tableCode}
+                </span>
+                <p className="text-xs font-bold text-white tabular-nums mt-0.5">
+                  {formatPhpCurrency(inspectReceiptRecord.amountPaidPhp)} • Ref{' '}
+                  {inspectReceiptRecord.referenceId}
+                </p>
+              </div>
+              <img
+                src={inspectReceiptRecord.receiptImageUrl}
+                alt={`Card receipt for ${inspectReceiptRecord.tableCode}`}
+                className="max-h-[72dvh] max-w-full rounded-2xl object-contain border border-purple-400/45 shadow-2xl"
+              />
+              <button
+                type="button"
+                onClick={() => setInspectReceiptRecord(null)}
+                className="px-5 py-2 rounded-full bg-white/15 hover:bg-white/25 text-white text-xs font-bold"
+              >
+                Close Slip
+              </button>
+            </div>
+          )}
+          {/* GLASS-BLURRED SWIPEABLE PER-STAFF RECONCILE DRILLDOWN MODAL */}
+          {reconcileModalStaffIndex !== null &&
+            serverRosterStats[reconcileModalStaffIndex] &&
+            (() => {
+              const activeStat = serverRosterStats[reconcileModalStaffIndex];
+              const totalStaff = serverRosterStats.length;
+              const goPrev = () => {
+                setReconcileModalSlideDir('prev');
+                setReconcileModalStaffIndex((prev) =>
+                  prev === null ? null : (prev - 1 + totalStaff) % totalStaff
+                );
+              };
+              const goNext = () => {
+                setReconcileModalSlideDir('next');
+                setReconcileModalStaffIndex((prev) =>
+                  prev === null ? null : (prev + 1) % totalStaff
+                );
+              };
+
+              return (
+                <div
+                  role="dialog"
+                  aria-modal="true"
+                  aria-label={`Sales breakdown for ${activeStat.server.fullName}`}
+                  onClick={() => setReconcileModalStaffIndex(null)}
+                  className="fixed inset-0 z-50 bg-black/50 backdrop-blur-md flex items-center justify-center p-4"
+                >
+                  <div
+                    onClick={(e) => e.stopPropagation()}
+                    className="relative w-full max-w-[360px] flex items-center justify-center"
+                  >
+                    {/* Outer Left Cycle Arrow */}
+                    {totalStaff > 1 && (
+                      <button
+                        type="button"
+                        aria-label="Previous staff member"
+                        onClick={goPrev}
+                        className="absolute -left-2.5 sm:-left-11 z-20 w-9 h-9 rounded-full bg-[#1a0f33]/90 hover:bg-purple-600/80 border border-amber-400/40 text-white text-lg font-bold flex items-center justify-center shadow-lg active:scale-90 transition-all cursor-pointer"
+                      >
+                        ‹
+                      </button>
+                    )}
+
+                    <div
+                      key={activeStat.server.key}
+                      onPointerDown={(e) => {
+                        reconcileSwipeStartXRef.current = e.clientX;
+                      }}
+                      onPointerUp={(e) => {
+                        if (reconcileSwipeStartXRef.current === null) return;
+                        const dx = e.clientX - reconcileSwipeStartXRef.current;
+                        reconcileSwipeStartXRef.current = null;
+                        if (totalStaff > 1) {
+                          if (dx < -40) goNext();
+                          else if (dx > 40) goPrev();
+                        }
+                      }}
+                      style={{ touchAction: 'pan-y' }}
+                      className={`w-full rounded-2xl bg-[#120A24]/95 border border-amber-400/35 p-4 space-y-3.5 shadow-[0_24px_64px_rgba(0,0,0,0.85)] ${
+                        reconcileModalSlideDir === 'prev' ? 'nix-slide-prev' : 'nix-slide-next'
+                      }`}
+                    >
+                      {/* Header with Only × Close Button */}
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <ServerAvatar
+                            server={activeStat.server}
+                            size="md"
+                            failedAvatars={failedAvatars}
+                            onAvatarError={handleAvatarError}
+                          />
+                          <div className="min-w-0">
+                            <h3 className="font-display font-extrabold text-sm text-white truncate">
+                              {activeStat.server.fullName}
+                            </h3>
+                            <p className="text-[10px] uppercase tracking-wider text-purple-300/80">
+                              {activeStat.server.role} •{' '}
+                              {isRestrictedGm
+                                ? `${activeStat.closedBoothsCount} closed`
+                                : formatPhpCurrency(activeStat.salesPhp)}
+                            </p>
+                          </div>
+                        </div>
+
+                        <button
+                          type="button"
+                          aria-label="Close staff modal"
+                          onClick={() => setReconcileModalStaffIndex(null)}
+                          className="shrink-0 w-7 h-7 rounded-lg bg-white/10 hover:bg-white/20 text-white text-xs font-bold flex items-center justify-center cursor-pointer"
+                        >
+                          ×
+                        </button>
+                      </div>
+
+                      {/* Biggest Ticket */}
+                      <div className="px-3 py-2.5 rounded-xl bg-amber-500/10 border border-amber-400/35 flex items-center justify-between gap-2 text-xs">
+                        <span className="text-[10px] font-extrabold uppercase tracking-wider text-amber-200">
+                          Biggest Ticket
+                        </span>
+                        <span className="font-bold text-white tabular-nums">
+                          {activeStat.biggestTicket
+                            ? `${isRestrictedGm ? '' : `${formatPhpCurrency(activeStat.biggestTicket.amountPhp)} • `}${activeStat.biggestTicket.tableCode} (#${activeStat.biggestTicket.ticketRef})`
+                            : 'None yet'}
+                        </span>
+                      </div>
+
+                      {/* What They Sold */}
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between">
+                          <span className="text-[10px] font-extrabold uppercase tracking-wider text-purple-300/80">
+                            What They Sold
+                          </span>
+                          <span className="text-[10px] text-purple-300/70 tabular-nums">
+                            {activeStat.itemsSold.reduce((s, i) => s + i.qty, 0)} items •{' '}
+                            {activeStat.ticketCount} tickets
+                          </span>
+                        </div>
+
+                        {activeStat.itemsSold.length === 0 ? (
+                          <p className="text-xs text-purple-300/60 py-4 text-center">
+                            No drink or bottle items sold on this shift.
+                          </p>
+                        ) : (
+                          <div className="space-y-1.5 max-h-[210px] overflow-y-auto thin-scroll pr-1">
+                            {activeStat.itemsSold.map((item) => (
+                              <div
+                                key={item.name}
+                                className="px-2.5 py-1.5 rounded-lg bg-black/30 border border-white/10 flex items-center justify-between gap-2 text-xs tabular-nums"
+                              >
+                                <span className="text-purple-100 truncate">
+                                  {item.qty}× {item.name}
+                                </span>
+                                {!isRestrictedGm && (
+                                  <span className="text-amber-300 font-bold shrink-0">
+                                    {formatPhpCurrency(item.totalPhp)}
+                                  </span>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+
+                      {totalStaff > 1 && (
+                        <p className="text-[9.5px] text-center text-purple-300/60 uppercase tracking-widest">
+                          Swipe or tap ‹ › ({reconcileModalStaffIndex + 1} / {totalStaff})
+                        </p>
+                      )}
+                    </div>
+
+                    {/* Outer Right Cycle Arrow */}
+                    {totalStaff > 1 && (
+                      <button
+                        type="button"
+                        aria-label="Next staff member"
+                        onClick={goNext}
+                        className="absolute -right-2.5 sm:-right-11 z-20 w-9 h-9 rounded-full bg-[#1a0f33]/90 hover:bg-purple-600/80 border border-amber-400/40 text-white text-lg font-bold flex items-center justify-center shadow-lg active:scale-90 transition-all cursor-pointer"
+                      >
+                        ›
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })()}
+        </div>
+      </div>
+
+      {/* DIRECT OWNER COMP REQUEST APPROVE / DENY MODAL */}
+      {compReviewModalOpen && pendingCompRequests.length > 0 && (() => {
+        const safeIdx = Math.min(compReviewIndex, pendingCompRequests.length - 1);
+        const activeComp = pendingCompRequests[safeIdx];
+        if (!activeComp) return null;
+        const createdTime = (() => {
+          try {
+            return new Date(activeComp.createdAt).toLocaleTimeString([], {
+              hour: 'numeric',
+              minute: '2-digit',
+            });
+          } catch {
+            return '';
+          }
+        })();
+        return (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Review Comp Request"
+            onClick={() => setCompReviewModalOpen(false)}
+            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-xl gm-kpi-fade"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-[360px] rounded-2xl bg-[#130A24]/95 border border-amber-300/45 shadow-[0_24px_64px_rgba(0,0,0,0.8),0_0_40px_rgba(245,158,11,0.18)] p-5 space-y-4"
+            >
+              {/* Modal Header */}
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <div className="flex items-center gap-2">
+                    <span className="text-[10px] font-extrabold uppercase tracking-[0.2em] text-amber-300">
+                      Comp Request
+                    </span>
+                    {pendingCompRequests.length > 1 && (
+                      <span className="px-2 py-0.5 rounded-md bg-amber-400/15 border border-amber-300/35 text-[9.5px] font-extrabold text-amber-200 tabular-nums">
+                        {safeIdx + 1} of {pendingCompRequests.length}
+                      </span>
+                    )}
+                  </div>
+                  <h3 className="font-display font-extrabold text-lg text-white mt-0.5">
+                    {activeComp.tableName || activeComp.tableCode}
+                  </h3>
+                  {activeComp.guestName && (
+                    <span className="text-[11px] text-purple-200/75 block">
+                      Guest: {activeComp.guestName}
+                    </span>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  aria-label="Close comp review modal"
+                  onClick={() => setCompReviewModalOpen(false)}
+                  className="w-8 h-8 rounded-lg bg-white/10 hover:bg-white/15 text-white/80 hover:text-white text-xs font-bold flex items-center justify-center cursor-pointer"
+                >
+                  ✕
+                </button>
+              </div>
+
+              {/* Comped Item & Value */}
+              <div className="rounded-xl bg-[#0A0515] border border-purple-400/25 p-3.5 space-y-2">
+                <div className="flex items-baseline justify-between gap-2">
+                  <span className="text-xs font-bold text-white">
+                    {activeComp.offerSummary || activeComp.itemName || 'Table Comp'}
+                  </span>
+                  <span className="font-display font-extrabold text-base text-amber-300 tabular-nums shrink-0">
+                    {formatPhpCurrency(activeComp.discountAmountPhp)}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-2 text-[11px] text-purple-200/75 border-t border-white/10 pt-2">
+                  <span>
+                    Requested by <strong className="text-white">{activeComp.requestedBy}</strong>
+                  </span>
+                  {createdTime && <span className="tabular-nums">{createdTime}</span>}
+                </div>
+                {(activeComp.reason || activeComp.note) && (
+                  <div className="text-[11px] text-purple-100/85 bg-white/[0.04] rounded-lg px-2.5 py-2 border border-white/[0.06]">
+                    <span className="text-[9.5px] font-bold uppercase tracking-wider text-purple-300/75 block mb-0.5">
+                      Reason
+                    </span>
+                    <span>{activeComp.reason}</span>
+                    {activeComp.note ? ` — ${activeComp.note}` : ''}
+                  </div>
+                )}
+              </div>
+
+              {/* Stepper controls if multiple pending */}
+              {pendingCompRequests.length > 1 && (
+                <div className="flex items-center justify-between text-[11px] text-purple-200/75">
+                  <button
+                    type="button"
+                    disabled={safeIdx === 0}
+                    onClick={() => setCompReviewIndex((i) => Math.max(0, i - 1))}
+                    className="px-2.5 py-1 rounded-lg bg-white/5 hover:bg-white/10 disabled:opacity-35 cursor-pointer"
+                  >
+                    ← Prev
+                  </button>
+                  <button
+                    type="button"
+                    disabled={safeIdx >= pendingCompRequests.length - 1}
+                    onClick={() =>
+                      setCompReviewIndex((i) => Math.min(pendingCompRequests.length - 1, i + 1))
+                    }
+                    className="px-2.5 py-1 rounded-lg bg-white/5 hover:bg-white/10 disabled:opacity-35 cursor-pointer"
+                  >
+                    Next →
+                  </button>
+                </div>
+              )}
+
+              {/* Direct Approve / Deny Actions */}
+              <div className="grid grid-cols-2 gap-2.5 pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const isLast = pendingCompRequests.length <= 1;
+                    onDeclineCompRequest?.(activeComp.id);
+                    if (isLast) setCompReviewModalOpen(false);
+                  }}
+                  className="py-2.5 px-3 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-400/40 text-xs font-display font-extrabold uppercase tracking-wider text-rose-200 transition-colors cursor-pointer"
+                >
+                  Deny
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const isLast = pendingCompRequests.length <= 1;
+                    onApproveCompRequest?.(activeComp.id);
+                    if (isLast) setCompReviewModalOpen(false);
+                  }}
+                  className="py-2.5 px-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-[#04140D] text-xs font-display font-extrabold uppercase tracking-wider shadow-[0_6px_20px_rgba(16,185,129,0.35)] transition-colors cursor-pointer"
+                >
+                  Approve Comp
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+    </div>
+  );
+}
