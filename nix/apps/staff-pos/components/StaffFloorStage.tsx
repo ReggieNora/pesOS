@@ -389,9 +389,12 @@ export function StaffFloorStage({
     setFlipBarBeat('tab');
   }, [focusedBoothCode]);
 
-  // Live sum of `public.drink_tickets.total_amount` keyed by `booking_id` for `status` in ['delivered', 'settled']
+  // Live sum & rows of `public.drink_tickets` keyed by `booking_id` for `status` in ['delivered', 'settled']
   const [liveDrinkTotalsByBookingId, setLiveDrinkTotalsByBookingId] = useState<
     Record<string, number>
+  >({});
+  const [liveDrinkTicketsByBookingId, setLiveDrinkTicketsByBookingId] = useState<
+    Record<string, Array<{ id: string; status: string; total_amount: number; items: DrinkTicketItem[]; notes?: string }>>
   >({});
   const activeBookingIdsKey = useMemo(
     () =>
@@ -414,6 +417,7 @@ export function StaffFloorStage({
     const bookingIds = activeBookingIdsKey ? activeBookingIdsKey.split(',').filter(Boolean) : [];
     if (!supabase || bookingIds.length === 0) {
       setLiveDrinkTotalsByBookingId({});
+      setLiveDrinkTicketsByBookingId({});
       return;
     }
 
@@ -423,7 +427,7 @@ export function StaffFloorStage({
       try {
         const { data, error } = await supabase
           .from('drink_tickets')
-          .select('id, booking_id, status, total_amount')
+          .select('id, booking_id, status, total_amount, items, notes')
           .in('booking_id', bookingIds)
           .in('status', ['delivered', 'settled']);
 
@@ -434,12 +438,26 @@ export function StaffFloorStage({
 
         if (!cancelled && Array.isArray(data)) {
           const next: Record<string, number> = {};
+          const nextTickets: Record<
+            string,
+            Array<{ id: string; status: string; total_amount: number; items: DrinkTicketItem[]; notes?: string }>
+          > = {};
           for (const row of data) {
             const bId = row.booking_id ? String(row.booking_id).trim() : '';
             if (!bId) continue;
-            next[bId] = (next[bId] ?? 0) + Number(row.total_amount || 0);
+            const totalAmt = Number(row.total_amount || 0);
+            next[bId] = (next[bId] ?? 0) + totalAmt;
+            if (!nextTickets[bId]) nextTickets[bId] = [];
+            nextTickets[bId].push({
+              id: String(row.id),
+              status: String(row.status || ''),
+              total_amount: totalAmt,
+              items: Array.isArray(row.items) ? (row.items as DrinkTicketItem[]) : [],
+              notes: row.notes ? String(row.notes) : undefined,
+            });
           }
           setLiveDrinkTotalsByBookingId(next);
+          setLiveDrinkTicketsByBookingId(nextTickets);
         }
       } catch (err) {
         console.error('[StaffFloorStage] Unexpected error fetching drink_tickets:', err);
@@ -817,29 +835,67 @@ export function StaffFloorStage({
       { sku_id: string; name: string; qty: number; unitPricePhp: number; lineTotalPhp: number }
     >();
 
-    for (const ticket of focusedState.unsettledTickets) {
-      for (const item of ticket.items) {
-        const key = item.sku_id || item.name.toLowerCase();
-        const existing = byKey.get(key);
-        if (existing) {
-          existing.qty += item.qty;
-          existing.lineTotalPhp += item.qty * item.unit_price_php;
-        } else {
-          byKey.set(key, {
-            sku_id: item.sku_id,
-            name: item.name,
-            qty: item.qty,
-            unitPricePhp: item.unit_price_php,
-            lineTotalPhp: item.qty * item.unit_price_php,
-          });
+    const fallbackBookingTickets = tickets
+      .filter((t) => {
+        const st = String(t.status || '').toLowerCase();
+        return (
+          Boolean(t.booking_id && String(t.booking_id) === focusedBooth.id) &&
+          (st === 'delivered' || st === 'settled')
+        );
+      })
+      .map((t) => ({
+        id: t.id,
+        status: String(t.status || ''),
+        total_amount: Number(t.total_amount || 0),
+        items: t.items,
+        notes: t.notes,
+      }));
+
+    const liveBookingTickets =
+      liveDrinkTicketsByBookingId[focusedBooth.id] ?? fallbackBookingTickets;
+
+    for (const ticket of liveBookingTickets) {
+      if (ticket.items.length > 0) {
+        for (const item of ticket.items) {
+          const key = item.sku_id || item.name.toLowerCase();
+          const lineTotal =
+            Number(item.qty || 0) * Number(item.unit_price_php || 0) ||
+            Number(ticket.total_amount || 0);
+          const existing = byKey.get(key);
+          if (existing) {
+            existing.qty += item.qty;
+            existing.lineTotalPhp += lineTotal;
+          } else {
+            byKey.set(key, {
+              sku_id: item.sku_id,
+              name: item.name,
+              qty: item.qty,
+              unitPricePhp: item.unit_price_php || lineTotal,
+              lineTotalPhp: lineTotal,
+            });
+          }
         }
+      } else if (ticket.total_amount > 0) {
+        const key = `ticket-${ticket.id}`;
+        byKey.set(key, {
+          sku_id: key,
+          name: ticket.notes || 'Delivered Order',
+          qty: 1,
+          unitPricePhp: ticket.total_amount,
+          lineTotalPhp: ticket.total_amount,
+        });
       }
     }
 
     const unsettledItems = Array.from(byKey.values());
-    const hasPriorSettlement = focusedState.settledTickets.length > 0;
+    const hasLocalSettled = Boolean(settledTabs[focusedBooth.code]);
+    const hasPriorSettlement = hasLocalSettled;
     const baseSpend = hasPriorSettlement ? 0 : focusedBooth.baseSpendPhp;
-    const ticketsSpend = unsettledItems.reduce((sum, i) => sum + i.lineTotalPhp, 0);
+    const directBookingSpend = liveDrinkTotalsByBookingId[focusedBooth.id];
+    const ticketsSpend =
+      directBookingSpend !== undefined
+        ? directBookingSpend
+        : liveBookingTickets.reduce((sum, t) => sum + Number(t.total_amount || 0), 0);
     const grossOrderedPhp = baseSpend + ticketsSpend;
 
     const boothComps = compRequests.filter(
@@ -856,20 +912,13 @@ export function StaffFloorStage({
     const minSpendPhp = focusedBooth.minSpendPhp;
     const depositPhp = hasPriorSettlement ? 0 : focusedBooth.depositPhp;
 
-    const minSpendRemainingPhp = focusedState.isSettled
-      ? 0
-      : Math.max(0, minSpendPhp - netOrderedPhp);
-    const minSpendPct = focusedState.isSettled
-      ? 100
-      : minSpendPhp <= 0
-        ? 100
-        : Math.min(100, Math.round((netOrderedPhp / minSpendPhp) * 100));
+    const minSpendRemainingPhp = Math.max(0, minSpendPhp - netOrderedPhp);
+    const minSpendPct =
+      minSpendPhp <= 0 ? 100 : Math.min(100, Math.round((netOrderedPhp / minSpendPhp) * 100));
 
-    const remainingBalanceDue = focusedState.isSettled
+    const remainingBalanceDue = hasLocalSettled
       ? 0
-      : hasPriorSettlement
-        ? Math.max(0, ticketsSpend - approvedCompPhp)
-        : Math.max(0, Math.max(minSpendPhp, grossOrderedPhp) - approvedCompPhp - depositPhp);
+      : Math.max(0, Math.max(minSpendPhp, grossOrderedPhp) - approvedCompPhp - depositPhp);
 
     return {
       unsettledItems,
@@ -886,7 +935,15 @@ export function StaffFloorStage({
       minSpendPct,
       remainingBalanceDue,
     };
-  }, [compRequests, focusedBooth, focusedCodeNorm, focusedState]);
+  }, [
+    compRequests,
+    focusedBooth,
+    focusedCodeNorm,
+    liveDrinkTicketsByBookingId,
+    liveDrinkTotalsByBookingId,
+    settledTabs,
+    tickets,
+  ]);
 
   const filteredCatalog = useMemo(() => {
     const query = menuSearch.trim().toLowerCase();
@@ -2815,9 +2872,9 @@ export function StaffFloorStage({
                       <span>Live Tab</span>
                       <span className="opacity-70">•</span>
                       <span className="font-extrabold">
-                        {focusedState.isSettled
+                        {settledTabs[focusedBooth.code]
                           ? 'Settled'
-                          : formatPhpCurrency(focusedTabMetrics.remainingBalanceDue)}
+                          : formatPhpCurrency(focusedTabMetrics.grossOrderedPhp)}
                       </span>
                     </span>
                   </div>
