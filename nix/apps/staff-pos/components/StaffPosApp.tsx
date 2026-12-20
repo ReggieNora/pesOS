@@ -1909,6 +1909,7 @@ export function StaffPosApp() {
           status: 'available' | 'held' | 'booked' | 'seated';
           bookingStatus: string;
           eventNightSlug?: string;
+          checkedInAt?: string | null;
           serverName: string;
         }
       >();
@@ -1957,6 +1958,7 @@ export function StaffPosApp() {
           status: mappedStatus,
           bookingStatus: rawStatus,
           eventNightSlug: String(row.event_night_slug || '').trim() || undefined,
+          checkedInAt: row.checked_in_at ? String(row.checked_in_at) : null,
           serverName: String(row.server_name || '').trim(),
         });
       }
