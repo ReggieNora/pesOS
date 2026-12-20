@@ -36,6 +36,7 @@ export interface StaffBoothViewModel extends StaffTableSnapshot {
   pendingCompCount: number;
   currentSpendPhp: number;
   pct: number;
+  eventNightSlug?: string;
 }
 
 export type FloorDrawerSubView = 'menu' | 'tab';
@@ -388,6 +389,143 @@ export function StaffFloorStage({
     setDrawerSubView('tab');
     setFlipBarBeat('tab');
   }, [focusedBoothCode]);
+
+  // Silent Security Alert state (active rows in public.security_alerts for this venue)
+  const [securityAlertActiveByBooth, setSecurityAlertActiveByBooth] = useState<
+    Record<string, boolean>
+  >({});
+  const silentTapTimestampsRef = useRef<number[]>([]);
+  const resolvedVenueUuidRef = useRef<string | null>(
+    venueId && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(venueId)
+      ? venueId
+      : null
+  );
+
+  useEffect(() => {
+    const supabase = createNixSupabaseClient();
+    if (!supabase) return;
+    let cancelled = false;
+    let channel: ReturnType<typeof supabase.channel> | null = null;
+
+    const resolveUuid = async (): Promise<string | null> => {
+      if (
+        venueId &&
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(venueId)
+      ) {
+        resolvedVenueUuidRef.current = venueId;
+        return venueId;
+      }
+      const targetSlug = (venueId || venueSlug || 'interpol-cebu').trim();
+      const { data } = await supabase
+        .from('venues')
+        .select('id')
+        .eq('slug', targetSlug)
+        .maybeSingle();
+      if (data?.id) {
+        resolvedVenueUuidRef.current = String(data.id);
+        return String(data.id);
+      }
+      return null;
+    };
+
+    const syncActiveAlerts = async (vUuid: string) => {
+      try {
+        const { data, error } = await supabase
+          .from('security_alerts')
+          .select('id, table_code, status')
+          .eq('venue_id', vUuid)
+          .eq('status', 'active');
+        if (!cancelled && !error && Array.isArray(data)) {
+          const nextMap: Record<string, boolean> = {};
+          for (const row of data) {
+            const code = normalizeBoothCode(String(row.table_code || ''));
+            if (code) nextMap[code] = true;
+          }
+          setSecurityAlertActiveByBooth(nextMap);
+        }
+      } catch {
+        // Ignore if security_alerts is not migrated yet
+      }
+    };
+
+    void (async () => {
+      const vUuid = await resolveUuid();
+      if (cancelled || !vUuid) return;
+      await syncActiveAlerts(vUuid);
+      if (cancelled) return;
+      channel = supabase
+        .channel(`nix-floor-security-alerts-${vUuid}-${Date.now()}`)
+        .on(
+          'postgres_changes',
+          {
+            event: '*',
+            schema: 'public',
+            table: 'security_alerts',
+            filter: `venue_id=eq.${vUuid}`,
+          },
+          () => {
+            void syncActiveAlerts(vUuid);
+          }
+        )
+        .subscribe();
+    })();
+
+    return () => {
+      cancelled = true;
+      if (channel) void supabase.removeChannel(channel);
+    };
+  }, [venueId, venueSlug]);
+
+  const triggerSilentSecurityAlert = useCallback(
+    async (targetBooth: StaffBoothViewModel) => {
+      const normCode = normalizeBoothCode(targetBooth.code);
+      setSecurityAlertActiveByBooth((prev) => ({ ...prev, [normCode]: true }));
+      if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+        try {
+          navigator.vibrate(100);
+        } catch {
+          // Ignore
+        }
+      }
+
+      const supabase = createNixSupabaseClient();
+      if (!supabase) return;
+      try {
+        let vUuid = resolvedVenueUuidRef.current;
+        if (!vUuid) {
+          const targetSlug = (venueId || venueSlug || 'interpol-cebu').trim();
+          const { data } = await supabase
+            .from('venues')
+            .select('id')
+            .eq('slug', targetSlug)
+            .maybeSingle();
+          if (data?.id) {
+            vUuid = String(data.id);
+            resolvedVenueUuidRef.current = vUuid;
+          }
+        }
+        if (!vUuid) return;
+
+        const isBookingUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+          String(targetBooth.id || '')
+        );
+        const { error } = await supabase.from('security_alerts').insert({
+          venue_id: vUuid,
+          booking_id: isBookingUuid ? targetBooth.id : null,
+          event_night_slug: targetBooth.eventNightSlug || 'live',
+          table_code: targetBooth.code,
+          server_name: (staffName || 'VIP Server').trim(),
+          status: 'active',
+        });
+        if (error) {
+          console.error('[StaffFloorStage] Failed to insert security_alert:', error);
+        }
+      } catch (err) {
+        console.error('[StaffFloorStage] Unexpected error inserting security_alert:', err);
+      }
+    },
+    [staffName, venueId, venueSlug]
+  );
 
   // Live sum & rows of `public.drink_tickets` keyed by `booking_id` for `status` in ['delivered', 'settled']
   const [liveDrinkTotalsByBookingId, setLiveDrinkTotalsByBookingId] = useState<
@@ -1289,6 +1427,26 @@ export function StaffFloorStage({
     if (clockOutPhase !== 'idle' || Date.now() < suppressOrbTapUntilRef.current) {
       return;
     }
+
+    // Discreet 10-tap silent security trigger (10 taps within 3s, resetting if >600ms pause)
+    if (focusedBooth) {
+      const now = Date.now();
+      const prev = silentTapTimestampsRef.current;
+      const lastTap = prev[prev.length - 1];
+      if (lastTap !== undefined && now - lastTap > 600) {
+        silentTapTimestampsRef.current = [now];
+      } else {
+        const recent = prev.filter((t) => now - t <= 3000);
+        recent.push(now);
+        silentTapTimestampsRef.current = recent;
+        if (recent.length >= 10) {
+          silentTapTimestampsRef.current = [];
+          void triggerSilentSecurityAlert(focusedBooth);
+          return;
+        }
+      }
+    }
+
     if (heroAction.kind === 'guest_page') {
       onSelectBooth(heroAction.boothCode);
       await onAcknowledgePage(heroAction.page);
@@ -1345,7 +1503,15 @@ export function StaffFloorStage({
       ? getTablePageVisual(heroAction.page.request_type ?? heroAction.page.kind)
       : null;
 
+  const isFocusedSecurityAlertActive = Boolean(
+    focusedBooth &&
+      securityAlertActiveByBooth[normalizeBoothCode(focusedBooth.code)] &&
+      clockOutPhase === 'idle'
+  );
   const orbSubText = useMemo(() => {
+    if (isFocusedSecurityAlertActive && focusedBooth) {
+      return `${focusedBooth.code} • SECURITY ALERTED`;
+    }
     if (heroAction.kind === 'guest_page') {
       const guest = heroAction.page.guest_name?.trim();
       const hasNamedGuest = Boolean(guest && guest.toLowerCase() !== 'vip guest');
@@ -1375,7 +1541,15 @@ export function StaffFloorStage({
       return 'Waiting for check-ins or assignments';
     }
     return `TAP TO ORDER FOR ${heroAction.boothCode}`;
-  }, [barClosed, hasNoAssignedTables, heroAction, lastCallCountdownLabel, shiftStatus]);
+  }, [
+    barClosed,
+    focusedBooth,
+    hasNoAssignedTables,
+    heroAction,
+    isFocusedSecurityAlertActive,
+    lastCallCountdownLabel,
+    shiftStatus,
+  ]);
 
   const orbHeadline = useMemo(() => {
     if (heroAction.kind === 'guest_page') {
@@ -1697,7 +1871,9 @@ export function StaffFloorStage({
                 ? 'bg-[#07050f] shadow-[inset_6px_0_18px_rgba(217,155,78,0.24),0_0_40px_rgba(7,5,15,0.95)]'
                 : isClockOutHolding
                   ? 'scale-[0.96] bg-gradient-to-br from-rose-600 via-rose-700 to-amber-700 border-2 border-rose-300/85 shadow-[0_0_56px_rgba(244,63,94,0.52),inset_0_2px_20px_rgba(255,255,255,0.28)]'
-                  : heroAction.kind === 'guest_page' && activePageVisual
+                  : isFocusedSecurityAlertActive
+                    ? 'animate-pulse bg-gradient-to-br from-red-500 via-red-600 to-rose-700 border-2 border-red-200/90 shadow-[0_0_64px_rgba(239,68,68,0.75),inset_0_2px_20px_rgba(255,255,255,0.3)]'
+                    : heroAction.kind === 'guest_page' && activePageVisual
                     ? activePageVisual.orbClass
                     : heroAction.kind === 'pickup_ready'
                       ? 'active:scale-95 bg-gradient-to-br from-emerald-500 via-teal-600 to-emerald-700 border-2 border-emerald-300/85 shadow-[0_0_56px_rgba(16,185,129,0.55),inset_0_2px_18px_rgba(255,255,255,0.3)]'
