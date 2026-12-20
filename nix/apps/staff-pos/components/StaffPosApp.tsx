@@ -78,6 +78,7 @@ import {
   ATTENDANCE_STORAGE_KEY,
   createDefaultAttendanceRecords,
   evaluateClockInEligibility,
+  fetchOpenStaffShifts,
   findAttendanceByStaffName,
   formatShiftHHMM,
   syncStaffShiftSafely,
@@ -2343,12 +2344,26 @@ export function StaffPosApp() {
       }));
       void syncStaffShiftSafely({
         staffId: id,
-        staffName: current?.name || id,
+        staffName: current?.name || staffName || id,
         event: 'clock_in',
         timestampIso,
+        venueId: scopedVenueId,
+        eventNightSlug:
+          selectedEventNight === 'all'
+            ? availableEventNights[0]?.slug || 'live'
+            : selectedEventNight,
+        role: staffRole === 'owner' || staffRole === 'gm' ? staffRole : 'server',
       });
     },
-    [attendanceRecords, updateAttendanceRecord]
+    [
+      attendanceRecords,
+      availableEventNights,
+      scopedVenueId,
+      selectedEventNight,
+      staffName,
+      staffRole,
+      updateAttendanceRecord,
+    ]
   );
 
   // Tactile 3.0s Press-and-Hold Countdown Clock-Out (records clocked_out_at & returns cleanly to TAP TO LOGIN orb)
@@ -2362,9 +2377,15 @@ export function StaffPosApp() {
       }));
       void syncStaffShiftSafely({
         staffId: id,
-        staffName: current?.name || id,
+        staffName: current?.name || staffName || id,
         event: 'clock_out',
         timestampIso,
+        venueId: scopedVenueId,
+        eventNightSlug:
+          selectedEventNight === 'all'
+            ? availableEventNights[0]?.slug || 'live'
+            : selectedEventNight,
+        role: staffRole === 'owner' || staffRole === 'gm' ? staffRole : 'server',
       });
 
       setClockOutSummary(null);
@@ -2381,8 +2402,45 @@ export function StaffPosApp() {
       clearLocalDeviceStaffSession([activeTenantVenue?.slug || '', scopedVenueId]);
       setPinGateResetNonce((n) => n + 1);
     },
-    [activeTenantVenue?.slug, attendanceRecords, scopedVenueId, updateAttendanceRecord]
+    [
+      activeTenantVenue?.slug,
+      attendanceRecords,
+      availableEventNights,
+      scopedVenueId,
+      selectedEventNight,
+      staffName,
+      staffRole,
+      updateAttendanceRecord,
+    ]
   );
+
+  // Hydrate open clock-in state from Supabase public.staff_shifts on mount/venue switch
+  useEffect(() => {
+    let cancelled = false;
+    void fetchOpenStaffShifts(scopedVenueId).then((openShifts) => {
+      if (cancelled || openShifts.length === 0) return;
+      setAttendanceRecords((prev) => {
+        const next = { ...prev };
+        let changed = false;
+        for (const shift of openShifts) {
+          const match = findAttendanceByStaffName(next, shift.staff_name);
+          if (match) {
+            next[match.id] = {
+              ...match,
+              clockedIn: true,
+              clockedInAt: shift.clock_in_at,
+              clockedOutAt: null,
+            };
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
+      });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [scopedVenueId]);
 
   const handleToggleShiftOverride = useCallback(
     (id: StaffProfileId) => {
@@ -4343,6 +4401,7 @@ export function StaffPosApp() {
             {/* =============================================================== */}
             {activeTab === 'owner' && ownerUnlocked && (
               <GmCommandDeck
+                venueId={scopedVenueId}
                 tablesWithLiveSpend={managementTablesWithLiveSpend}
                 availableEventNights={availableEventNights}
                 selectedEventNight={selectedEventNight}

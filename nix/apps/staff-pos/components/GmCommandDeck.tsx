@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  createNixSupabaseClient,
   formatPhpCurrency,
   getAssignedServerForBooth,
   INTERPOL_FLOOR_SECTIONS,
@@ -21,11 +22,14 @@ import {
   type VenueShiftStatus,
 } from '@nix/database';
 import type { CompDiscountRequest } from './compRequests';
+import type { StaffShiftRow } from './staffAttendance';
+import { resolveShiftVenueUuid } from './staffAttendance';
 import { formatPaymentMethodLabel, type SettledTabRecord } from './CustomerTabModal';
 import type { StaffBoothViewModel } from './StaffFloorStage';
 import { SuperAdminTenantsPanel } from './SuperAdminTenantsPanel';
 
 interface GmCommandDeckProps {
+  venueId?: string;
   tablesWithLiveSpend: StaffBoothViewModel[];
   availableEventNights?: Array<{ slug: string; label: string }>;
   selectedEventNight?: string;
@@ -133,6 +137,7 @@ function ServerAvatar({
 }
 
 export function GmCommandDeck({
+  venueId = 'interpol-cebu',
   tablesWithLiveSpend,
   availableEventNights = [],
   selectedEventNight = 'all',
@@ -184,11 +189,65 @@ export function GmCommandDeck({
   const [drawerTab, setDrawerTab] = useState<GmDrawerTab>('assignments');
   const [velocitySortBy, setVelocitySortBy] = useState<'revenue' | 'units'>('revenue');
   const [clockNowMs, setClockNowMs] = useState<number>(() => Date.now());
+  const [staffShifts, setStaffShifts] = useState<StaffShiftRow[]>([]);
 
   useEffect(() => {
     const id = setInterval(() => setClockNowMs(Date.now()), 30_000);
     return () => clearInterval(id);
   }, []);
+
+  useEffect(() => {
+    const supabase = createNixSupabaseClient();
+    if (!supabase) return;
+    let cancelled = false;
+    let channel: ReturnType<typeof supabase.channel> | null = null;
+
+    const loadShifts = async (vUuid: string) => {
+      try {
+        let query = supabase
+          .from('staff_shifts')
+          .select('*')
+          .eq('venue_id', vUuid)
+          .order('clock_in_at', { ascending: false });
+        if (selectedEventNight && selectedEventNight !== 'all') {
+          query = query.eq('event_night_slug', selectedEventNight);
+        }
+        const { data, error } = await query;
+        if (!cancelled && !error && Array.isArray(data)) {
+          setStaffShifts(data as StaffShiftRow[]);
+        }
+      } catch {
+        // Ignore if staff_shifts is not migrated yet
+      }
+    };
+
+    void (async () => {
+      const vUuid = await resolveShiftVenueUuid(venueId);
+      if (cancelled || !vUuid) return;
+      await loadShifts(vUuid);
+      if (cancelled) return;
+      channel = supabase
+        .channel(`nix-gm-staff-shifts-${vUuid}-${Date.now()}`)
+        .on(
+          'postgres_changes',
+          {
+            event: '*',
+            schema: 'public',
+            table: 'staff_shifts',
+            filter: `venue_id=eq.${vUuid}`,
+          },
+          () => {
+            void loadShifts(vUuid);
+          }
+        )
+        .subscribe();
+    })();
+
+    return () => {
+      cancelled = true;
+      if (channel) void supabase.removeChannel(channel);
+    };
+  }, [selectedEventNight, venueId]);
   const [drawerDragY, setDrawerDragY] = useState<number | null>(null);
   const [highlightedServerKey, setHighlightedServerKey] = useState<FloorServerKey | null>(null);
   const [assignBrushServerKey, setAssignBrushServerKey] = useState<FloorServerKey | null>(null);
@@ -2605,6 +2664,84 @@ export function GmCommandDeck({
 
           {drawerTab === 'velocity' && (
             <div className="flex-1 min-h-0 overflow-y-auto thin-scroll px-4 pb-5 space-y-3">
+              {/* Staff Attendance & Hours (Supabase staff_shifts) */}
+              <div className="rounded-2xl bg-white/[0.035] border border-purple-500/20 p-3.5 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[10px] font-extrabold uppercase tracking-[0.2em] text-purple-200/80">
+                    Staff Attendance &amp; Hours
+                  </span>
+                  <span className="text-[11px] font-bold text-emerald-300 tabular-nums">
+                    {staffShifts.filter((s) => !s.clock_out_at).length} On Shift
+                  </span>
+                </div>
+
+                {staffShifts.length === 0 ? (
+                  <p className="text-xs text-purple-200/65">
+                    No shift logs recorded for this night yet.
+                  </p>
+                ) : (
+                  <div className="space-y-1.5">
+                    {staffShifts.map((shift) => {
+                      const isOnShift = !shift.clock_out_at;
+                      const inMs = new Date(shift.clock_in_at).getTime();
+                      const outMs = shift.clock_out_at
+                        ? new Date(shift.clock_out_at).getTime()
+                        : clockNowMs;
+                      const diffMins =
+                        Number.isFinite(inMs) && Number.isFinite(outMs)
+                          ? Math.max(0, Math.floor((outMs - inMs) / 60_000))
+                          : 0;
+                      const hrs = Math.floor(diffMins / 60);
+                      const mins = diffMins % 60;
+                      const durationLabel = hrs > 0 ? `${hrs}h ${mins}m` : `${mins}m`;
+                      const manilaFmt = new Intl.DateTimeFormat('en-PH', {
+                        timeZone: 'Asia/Manila',
+                        hour: 'numeric',
+                        minute: '2-digit',
+                      });
+                      const clockInLabel = Number.isFinite(inMs)
+                        ? manilaFmt.format(new Date(inMs))
+                        : '—';
+                      const clockOutLabel =
+                        shift.clock_out_at && Number.isFinite(outMs)
+                          ? manilaFmt.format(new Date(outMs))
+                          : null;
+
+                      return (
+                        <div
+                          key={shift.id}
+                          className="flex items-center justify-between gap-2 rounded-xl bg-midnight/75 border border-purple-500/15 px-3 py-2 text-xs"
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2">
+                              <span className="font-display font-extrabold text-white truncate">
+                                {shift.staff_name}
+                              </span>
+                              <span
+                                className={`px-1.5 py-0.5 rounded text-[9px] font-extrabold uppercase tracking-wider border ${
+                                  isOnShift
+                                    ? 'bg-emerald-500/15 border-emerald-400/45 text-emerald-300'
+                                    : 'bg-white/5 border-white/15 text-purple-200/70'
+                                }`}
+                              >
+                                {isOnShift ? 'On Shift' : 'Clocked Out'}
+                              </span>
+                            </div>
+                            <span className="text-[10.5px] text-purple-300/75 tabular-nums block mt-0.5">
+                              In {clockInLabel}
+                              {clockOutLabel ? ` • Out ${clockOutLabel}` : ''}
+                            </span>
+                          </div>
+                          <span className="font-bold text-amber-200 tabular-nums shrink-0">
+                            {durationLabel}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
               {/* Time Tracking Card */}
               <div className="rounded-2xl bg-white/[0.035] border border-purple-500/20 p-3.5 space-y-2.5">
                 <div className="flex items-center justify-between gap-2">
