@@ -3592,7 +3592,7 @@ export function StaffPosApp() {
 
                           <div className="px-3 py-2 rounded-xl flex items-center justify-between gap-2 bg-white/[0.03] border border-purple-400/20 mt-1">
                             <span className="text-[11px] font-bold text-purple-100">
-                              Demo Branding
+                              Demo Brand
                             </span>
                             <div className="inline-grid grid-cols-2 p-0.5 rounded-lg bg-[#0D071B] border border-purple-400/30 text-[9.5px] font-extrabold uppercase tracking-wider">
                               <button
