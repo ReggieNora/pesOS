@@ -1,0 +1,579 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+* {
+  box-sizing: border-box;
+  -webkit-tap-highlight-color: transparent;
+}
+
+html,
+body {
+  height: 100dvh;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  overscroll-behavior-x: none;
+  background-color: #090512;
+  color: #f5f3ff;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+.thin-scroll::-webkit-scrollbar {
+  width: 4px;
+}
+
+.thin-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.thin-scroll::-webkit-scrollbar-thumb {
+  background: rgba(139, 92, 246, 0.35);
+  border-radius: 9999px;
+}
+
+.glass-plum {
+  background: rgba(17, 10, 34, 0.94);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  border: 1px solid rgba(168, 85, 247, 0.24);
+}
+
+.violet-glow-btn {
+  box-shadow: 0 6px 24px rgba(139, 92, 246, 0.42);
+}
+
+/* Repeating 3-second seamless, borderless emerald ambient edge vignette */
+@keyframes emeraldPickupAmbient {
+  0%,
+  100% {
+    box-shadow:
+      inset 0 0 90px 26px rgba(16, 185, 129, 0.68),
+      inset 0 0 150px 44px rgba(52, 211, 153, 0.32);
+    background: radial-gradient(
+      ellipse at center,
+      rgba(2, 44, 34, 0.88) 28%,
+      rgba(6, 95, 70, 0.94) 74%,
+      rgba(16, 185, 129, 0.85) 100%
+    );
+  }
+  28% {
+    box-shadow:
+      inset 0 0 120px 36px rgba(52, 211, 153, 0.88),
+      inset 0 0 180px 56px rgba(16, 185, 129, 0.45);
+    background: radial-gradient(
+      ellipse at center,
+      rgba(4, 60, 46, 0.86) 24%,
+      rgba(5, 122, 85, 0.94) 72%,
+      rgba(52, 211, 153, 0.88) 100%
+    );
+  }
+  60% {
+    box-shadow:
+      inset 0 0 75px 20px rgba(16, 185, 129, 0.48),
+      inset 0 0 125px 34px rgba(6, 95, 70, 0.28);
+    background: radial-gradient(
+      ellipse at center,
+      rgba(2, 34, 27, 0.92) 32%,
+      rgba(4, 72, 54, 0.95) 78%,
+      rgba(16, 185, 129, 0.62) 100%
+    );
+  }
+}
+
+.pickup-emerald-flash {
+  border: none;
+  outline: none;
+  animation: emeraldPickupAmbient 3s ease-in-out infinite;
+}
+
+/* Soft borderless ambient glow for Ready at Bar ticket cards */
+@keyframes readyCardAmbient {
+  0%,
+  100% {
+    box-shadow:
+      0 0 24px rgba(16, 185, 129, 0.22),
+      inset 0 0 24px rgba(52, 211, 153, 0.16);
+  }
+  50% {
+    box-shadow:
+      0 0 34px rgba(52, 211, 153, 0.3),
+      inset 0 0 34px rgba(16, 185, 129, 0.24);
+  }
+}
+
+.ready-card-glow {
+  border: none;
+  outline: none;
+  animation: readyCardAmbient 2.2s ease-in-out infinite;
+}
+
+/* Native <dialog> detail modal rules (never set display unconditionally) */
+dialog.nix-detail-dialog {
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: inherit;
+  width: min(410px, calc(100vw - 1.5rem));
+  max-height: calc(100dvh - 2rem);
+  margin: auto;
+  overflow: visible;
+}
+
+dialog.nix-detail-dialog[open] {
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+}
+
+@media (min-width: 640px) {
+  dialog.nix-detail-dialog[open] {
+    align-items: center;
+  }
+}
+
+dialog.nix-detail-dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog.nix-detail-dialog::backdrop {
+  background: rgba(4, 2, 10, 0.8);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+button:focus-visible,
+input:focus-visible {
+  outline: 2px solid rgba(192, 132, 252, 0.85);
+  outline-offset: 2px;
+}
+
+/* Unified Hero Orb Animations (Matching guest-web midnight-purple physics) */
+@keyframes nixStaffPagePulse {
+  0% {
+    transform: scale(1);
+    opacity: 0.85;
+  }
+  100% {
+    transform: scale(1.42);
+    opacity: 0;
+  }
+}
+
+.staff-page-sonar {
+  transform-origin: center;
+  animation: nixStaffPagePulse 1.35s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+}
+
+@keyframes nixStaffBellAlert {
+  0%,
+  100% {
+    transform: rotate(0deg);
+  }
+  12% {
+    transform: rotate(16deg);
+  }
+  24% {
+    transform: rotate(-14deg);
+  }
+  36% {
+    transform: rotate(10deg);
+  }
+  48% {
+    transform: rotate(-8deg);
+  }
+  60% {
+    transform: rotate(4deg);
+  }
+  72% {
+    transform: rotate(0deg);
+  }
+}
+
+.staff-bell-alert {
+  transform-origin: top center;
+  animation: nixStaffBellAlert 1.9s ease-in-out infinite;
+}
+
+@keyframes nixEmeraldSonar {
+  0% {
+    transform: scale(1);
+    opacity: 0.8;
+  }
+  100% {
+    transform: scale(1.42);
+    opacity: 0;
+  }
+}
+
+.emerald-sonar-ring {
+  transform-origin: center;
+  animation: nixEmeraldSonar 1.2s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+}
+
+@keyframes arrowGlideLoop {
+  0% {
+    transform: translateX(-32px);
+    opacity: 0;
+  }
+  25% {
+    transform: translateX(0px);
+    opacity: 1;
+  }
+  65% {
+    transform: translateX(0px);
+    opacity: 1;
+  }
+  90% {
+    transform: translateX(32px);
+    opacity: 0;
+  }
+  100% {
+    transform: translateX(-32px);
+    opacity: 0;
+  }
+}
+
+.arrow-glide-loop {
+  animation: arrowGlideLoop 2.2s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+/* Order Sent (Pending Bar Confirmation): gliding minimalist paper airplane */
+@keyframes paperPlaneGlide {
+  0% {
+    transform: translate(-24px, 10px) rotate(-8deg);
+    opacity: 0;
+  }
+  25% {
+    transform: translate(0px, 0px) rotate(0deg);
+    opacity: 1;
+  }
+  65% {
+    transform: translate(0px, 0px) rotate(0deg);
+    opacity: 1;
+  }
+  90% {
+    transform: translate(28px, -12px) rotate(-6deg);
+    opacity: 0;
+  }
+  100% {
+    transform: translate(-24px, 10px) rotate(-8deg);
+    opacity: 0;
+  }
+}
+
+.paper-plane-glide {
+  animation: paperPlaneGlide 2.2s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+  will-change: transform, opacity;
+}
+
+@keyframes liquidPourLoop {
+  0% {
+    transform: translateY(100%);
+    opacity: 0.9;
+  }
+  65% {
+    transform: translateY(38%);
+    opacity: 1;
+  }
+  85% {
+    transform: translateY(38%);
+    opacity: 1;
+  }
+  100% {
+    transform: translateY(38%);
+    opacity: 0;
+  }
+}
+
+.liquid-pour-loop {
+  animation: liquidPourLoop 4.5s ease-in-out infinite;
+}
+
+@keyframes nixConcaveSloshPrimary {
+  0% {
+    transform: translate3d(0%, 0, 0) rotate(-1.8deg);
+  }
+  50% {
+    transform: translate3d(-25%, 1px, 0) rotate(1.8deg);
+  }
+  100% {
+    transform: translate3d(-50%, 0, 0) rotate(-1.5deg);
+  }
+}
+
+@keyframes nixConcaveSloshSecondary {
+  0% {
+    transform: translate3d(-48%, 1px, 0) rotate(1.6deg);
+  }
+  50% {
+    transform: translate3d(-24%, -1px, 0) rotate(-1.6deg);
+  }
+  100% {
+    transform: translate3d(0%, 1px, 0) rotate(1.4deg);
+  }
+}
+
+@keyframes nixAmberHaloBreathe {
+  0%,
+  100% {
+    transform: scale(1);
+    opacity: 0.72;
+  }
+  50% {
+    transform: scale(1.06);
+    opacity: 1;
+  }
+}
+
+@keyframes gmVolumeShockwave {
+  0% {
+    transform: scale(1);
+    opacity: 0.85;
+  }
+  100% {
+    transform: scale(1.36);
+    opacity: 0;
+  }
+}
+
+.gm-volume-shockwave {
+  transform-origin: center;
+  animation: gmVolumeShockwave 1.15s cubic-bezier(0.16, 1, 0.3, 1) 1 forwards;
+}
+
+@keyframes gmKpiCrossfade {
+  0% {
+    opacity: 0;
+    transform: translateY(5px) scale(0.97);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.gm-kpi-fade {
+  animation: gmKpiCrossfade 0.24s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes nixCountdownPop {
+  0% {
+    opacity: 0.25;
+    transform: scale(0.72);
+    filter: drop-shadow(0 0 0 rgba(255, 255, 255, 0));
+  }
+  55% {
+    opacity: 1;
+    transform: scale(1.22);
+    filter: drop-shadow(0 0 18px rgba(255, 255, 255, 0.85));
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+    filter: drop-shadow(0 2px 8px rgba(0, 0, 0, 0.45));
+  }
+}
+
+.nix-countdown-pop {
+  animation: nixCountdownPop 0.36s cubic-bezier(0.22, 1.4, 0.36, 1) both;
+}
+
+@keyframes nixSlideFromRight {
+  0% {
+    opacity: 0;
+    transform: translate3d(28px, 0, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes nixSlideFromLeft {
+  0% {
+    opacity: 0;
+    transform: translate3d(-28px, 0, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.nix-slide-next {
+  animation: nixSlideFromRight 0.24s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.nix-slide-prev {
+  animation: nixSlideFromLeft 0.24s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.liquid-slosh-primary {
+  transform-origin: 50% 25%;
+  animation: nixConcaveSloshPrimary 3.2s ease-in-out infinite alternate;
+  will-change: transform;
+}
+
+.liquid-slosh-secondary {
+  transform-origin: 50% 25%;
+  animation: nixConcaveSloshSecondary 4.1s ease-in-out infinite alternate;
+  will-change: transform;
+}
+
+.amber-halo-breathe {
+  transform-origin: center;
+  animation: nixAmberHaloBreathe 2.4s ease-in-out infinite;
+}
+
+@keyframes bubbleRise {
+  0% {
+    transform: translate3d(0, 0, 0) scale(0.65);
+    opacity: 0;
+  }
+  15% {
+    opacity: 0.82;
+  }
+  55% {
+    transform: translate3d(var(--bubble-drift, 3px), -54px, 0) scale(1);
+    opacity: 0.9;
+  }
+  88% {
+    transform: translate3d(calc(var(--bubble-drift, 3px) * -0.55), -98px, 0) scale(1.08);
+    opacity: 0.7;
+  }
+  100% {
+    transform: translate3d(0, -116px, 0) scale(0.35);
+    opacity: 0;
+  }
+}
+
+@keyframes champagneFizzPop {
+  0%,
+  100% {
+    transform: scale(0.55);
+    opacity: 0.22;
+  }
+  45% {
+    transform: scale(1.25);
+    opacity: 0.92;
+  }
+  75% {
+    transform: scale(0.85);
+    opacity: 0.48;
+  }
+}
+
+.champagne-bubble {
+  animation-name: bubbleRise;
+  animation-timing-function: ease-in;
+  animation-iteration-count: infinite;
+  will-change: transform, opacity;
+}
+
+.champagne-fizz {
+  animation-name: champagneFizzPop;
+  animation-timing-function: ease-in-out;
+  animation-iteration-count: infinite;
+}
+
+/* Free-floating single-orb staff login animations */
+@keyframes nixOrbRestBreathe {
+  0%,
+  100% {
+    transform: scale(1);
+    box-shadow:
+      0 0 46px rgba(168, 85, 247, 0.42),
+      inset 0 2px 18px rgba(255, 255, 255, 0.22);
+  }
+  50% {
+    transform: scale(1.03);
+    box-shadow:
+      0 0 64px rgba(168, 85, 247, 0.58),
+      inset 0 2px 22px rgba(255, 255, 255, 0.3);
+  }
+}
+
+.orb-rest-breathe {
+  animation: nixOrbRestBreathe 3.2s ease-in-out infinite;
+  will-change: transform, box-shadow;
+}
+
+@keyframes nixStaffBubbleFloat {
+  0%,
+  100% {
+    transform: translate3d(0, 0px, 0);
+  }
+  50% {
+    transform: translate3d(0, -5px, 0);
+  }
+}
+
+.staff-bubble-float {
+  animation-name: nixStaffBubbleFloat;
+  animation-timing-function: ease-in-out;
+  animation-iteration-count: infinite;
+  will-change: transform;
+}
+
+@keyframes nixPinShake {
+  0%,
+  100% {
+    transform: translateX(0);
+  }
+  18% {
+    transform: translateX(-10px);
+  }
+  36% {
+    transform: translateX(9px);
+  }
+  54% {
+    transform: translateX(-7px);
+  }
+  72% {
+    transform: translateX(6px);
+  }
+  88% {
+    transform: translateX(-3px);
+  }
+}
+
+.pin-shake {
+  animation: nixPinShake 0.42s cubic-bezier(0.36, 0.07, 0.19, 0.97) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .staff-page-sonar,
+  .staff-bell-alert,
+  .emerald-sonar-ring,
+  .arrow-glide-loop,
+  .paper-plane-glide,
+  .liquid-pour-loop,
+  .liquid-slosh-primary,
+  .liquid-slosh-secondary,
+  .amber-halo-breathe,
+  .gm-volume-shockwave,
+  .gm-kpi-fade,
+  .champagne-bubble,
+  .champagne-fizz,
+  .orb-rest-breathe,
+  .staff-bubble-float,
+  .pin-shake {
+    animation: none;
+  }
+}

@@ -1,0 +1,613 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+* {
+  box-sizing: border-box;
+  -webkit-tap-highlight-color: transparent;
+}
+
+html,
+body {
+  height: 100dvh;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  background-color: #090512;
+  color: #f5f3ff;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+.thin-scroll::-webkit-scrollbar {
+  width: 4px;
+}
+
+.thin-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.thin-scroll::-webkit-scrollbar-thumb {
+  background: rgba(139, 92, 246, 0.35);
+  border-radius: 9999px;
+}
+
+.glass-plum {
+  background: rgba(17, 10, 34, 0.92);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  border: 1px solid rgba(168, 85, 247, 0.22);
+}
+
+.violet-glow-btn {
+  box-shadow: 0 6px 24px rgba(139, 92, 246, 0.42);
+}
+
+.svg-booth-avail {
+  filter: drop-shadow(0 0 7px rgba(168, 85, 247, 0.55));
+}
+
+.svg-booth-selected {
+  filter: drop-shadow(0 0 11px rgba(216, 180, 254, 0.9));
+}
+
+.amber-pulse {
+  animation: amberGlow 2s infinite ease-in-out;
+}
+
+@keyframes amberGlow {
+  0%,
+  100% {
+    opacity: 0.95;
+    filter: drop-shadow(0 0 5px rgba(245, 158, 11, 0.45));
+  }
+  50% {
+    opacity: 0.55;
+    filter: drop-shadow(0 0 1px rgba(245, 158, 11, 0.1));
+  }
+}
+
+/* Tactile top-pivoting concierge bell ring animations */
+@keyframes nixBellRingTap {
+  0% {
+    transform: rotate(0deg);
+  }
+  12% {
+    transform: rotate(18deg);
+  }
+  26% {
+    transform: rotate(-16deg);
+  }
+  40% {
+    transform: rotate(12deg);
+  }
+  54% {
+    transform: rotate(-10deg);
+  }
+  68% {
+    transform: rotate(6deg);
+  }
+  82% {
+    transform: rotate(-4deg);
+  }
+  100% {
+    transform: rotate(0deg);
+  }
+}
+
+@keyframes nixBellRingAmbient {
+  0%,
+  72%,
+  100% {
+    transform: rotate(0deg);
+  }
+  77% {
+    transform: rotate(10deg);
+  }
+  82% {
+    transform: rotate(-9deg);
+  }
+  87% {
+    transform: rotate(6deg);
+  }
+  92% {
+    transform: rotate(-4deg);
+  }
+  96% {
+    transform: rotate(2deg);
+  }
+}
+
+.bell-ring-tap {
+  transform-origin: top center;
+  animation: nixBellRingTap 0.8s cubic-bezier(0.36, 0.07, 0.19, 0.97) both;
+}
+
+.bell-ring-ambient {
+  transform-origin: top center;
+  animation: nixBellRingAmbient 3.2s ease-in-out infinite;
+}
+
+@keyframes nixThumbsUpPop {
+  0% {
+    opacity: 0;
+    transform: scale(0.42) rotate(-18deg);
+  }
+  55% {
+    opacity: 1;
+    transform: scale(1.2) rotate(8deg);
+  }
+  78% {
+    transform: scale(0.95) rotate(-3deg);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) rotate(0deg);
+  }
+}
+
+.thumbs-up-pop {
+  transform-origin: center;
+  animation: nixThumbsUpPop 0.55s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes nixEmeraldShockwave {
+  0% {
+    transform: scale(1);
+    opacity: 0.85;
+  }
+  100% {
+    transform: scale(1.45);
+    opacity: 0;
+  }
+}
+
+.emerald-shockwave-ring {
+  transform-origin: center;
+  animation: nixEmeraldShockwave 1.1s cubic-bezier(0.16, 1, 0.3, 1) 2 forwards;
+}
+
+/* Stage 1 (Order Sent): single calm outward violet ripple on arrival */
+@keyframes nixOrderSentRipple {
+  0% {
+    transform: scale(1);
+    opacity: 0.72;
+  }
+  100% {
+    transform: scale(1.38);
+    opacity: 0;
+  }
+}
+
+.order-sent-ripple {
+  transform-origin: center;
+  animation: nixOrderSentRipple 1.15s cubic-bezier(0.16, 1, 0.3, 1) 1 forwards;
+}
+
+/* Stage 2 (Pouring at Bar): concave meniscus SVG slosh, rising pour loop & breathing halo */
+@keyframes liquidPourLoop {
+  0% {
+    transform: translateY(100%);
+    opacity: 0.9;
+  }
+  65% {
+    transform: translateY(38%);
+    opacity: 1;
+  }
+  85% {
+    transform: translateY(38%);
+    opacity: 1;
+  }
+  100% {
+    transform: translateY(38%);
+    opacity: 0;
+  }
+}
+
+.liquid-pour-loop {
+  animation: liquidPourLoop 4.5s ease-in-out infinite;
+}
+
+/* Stage 2 SLA Overflow ("Sorry for the Wait"): liquid fills all the way to the top rim & drips */
+@keyframes liquidOverflowRim {
+  0% {
+    transform: translateY(32%);
+    opacity: 0.96;
+  }
+  100% {
+    transform: translateY(2%);
+    opacity: 1;
+  }
+}
+
+.liquid-overflow-rim {
+  animation: liquidOverflowRim 1.4s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@keyframes nixOverflowDrip {
+  0% {
+    transform: translate3d(0, 0, 0) scaleY(0.75);
+    opacity: 0;
+  }
+  18% {
+    transform: translate3d(0, 6px, 0) scaleY(1.05);
+    opacity: 0.95;
+  }
+  75% {
+    transform: translate3d(0, 34px, 0) scaleY(1.15);
+    opacity: 0.85;
+  }
+  100% {
+    transform: translate3d(0, 48px, 0) scaleY(0.8);
+    opacity: 0;
+  }
+}
+
+.overflow-drip {
+  animation: nixOverflowDrip var(--drip-duration, 2.2s) cubic-bezier(0.45, 0, 0.75, 0.75) infinite;
+  will-change: transform, opacity;
+}
+
+@keyframes nixConcaveSloshPrimary {
+  0% {
+    transform: translate3d(0%, 0, 0) rotate(-1.8deg);
+  }
+  50% {
+    transform: translate3d(-25%, 1px, 0) rotate(1.8deg);
+  }
+  100% {
+    transform: translate3d(-50%, 0, 0) rotate(-1.5deg);
+  }
+}
+
+@keyframes nixConcaveSloshSecondary {
+  0% {
+    transform: translate3d(-48%, 1px, 0) rotate(1.6deg);
+  }
+  50% {
+    transform: translate3d(-24%, -1px, 0) rotate(-1.6deg);
+  }
+  100% {
+    transform: translate3d(0%, 1px, 0) rotate(1.4deg);
+  }
+}
+
+@keyframes nixAmberHaloBreathe {
+  0%,
+  100% {
+    transform: scale(1);
+    opacity: 0.72;
+  }
+  50% {
+    transform: scale(1.06);
+    opacity: 1;
+  }
+}
+
+.liquid-slosh-primary {
+  transform-origin: 50% 25%;
+  animation: nixConcaveSloshPrimary 3.2s ease-in-out infinite alternate;
+  will-change: transform;
+}
+
+.liquid-slosh-secondary {
+  transform-origin: 50% 25%;
+  animation: nixConcaveSloshSecondary 4.1s ease-in-out infinite alternate;
+  will-change: transform;
+}
+
+.amber-halo-breathe {
+  transform-origin: center;
+  animation: nixAmberHaloBreathe 2.4s ease-in-out infinite;
+}
+
+/* Stage 2 (Pouring at Bar): effervescent rising champagne bubbles clipped inside concave meniscus */
+@keyframes bubbleRise {
+  0% {
+    transform: translate3d(0, 0, 0) scale(0.65);
+    opacity: 0;
+  }
+  15% {
+    opacity: 0.82;
+  }
+  55% {
+    transform: translate3d(var(--bubble-drift, 3px), -54px, 0) scale(1);
+    opacity: 0.9;
+  }
+  88% {
+    transform: translate3d(calc(var(--bubble-drift, 3px) * -0.55), -98px, 0) scale(1.08);
+    opacity: 0.7;
+  }
+  100% {
+    transform: translate3d(0, -116px, 0) scale(0.35);
+    opacity: 0;
+  }
+}
+
+@keyframes champagneFizzPop {
+  0%,
+  100% {
+    transform: scale(0.55);
+    opacity: 0.22;
+  }
+  45% {
+    transform: scale(1.25);
+    opacity: 0.92;
+  }
+  75% {
+    transform: scale(0.85);
+    opacity: 0.48;
+  }
+}
+
+.champagne-bubble {
+  animation-name: bubbleRise;
+  animation-timing-function: ease-in;
+  animation-iteration-count: infinite;
+  will-change: transform, opacity;
+}
+
+.champagne-fizz {
+  animation-name: champagneFizzPop;
+  animation-timing-function: ease-in-out;
+  animation-iteration-count: infinite;
+}
+
+/* Stage 3 (On the Way): energetic double emerald sonar pulse */
+@keyframes nixEmeraldSonar {
+  0% {
+    transform: scale(1);
+    opacity: 0.8;
+  }
+  100% {
+    transform: scale(1.42);
+    opacity: 0;
+  }
+}
+
+.emerald-sonar-ring {
+  transform-origin: center;
+  animation: nixEmeraldSonar 1.2s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+}
+
+/* Stage 1 (Order Sent): gliding minimalist paper airplane with crisp center beat */
+@keyframes paperPlaneGlide {
+  0% {
+    transform: translate(-28px, 12px) rotate(-8deg);
+    opacity: 0;
+  }
+  25% {
+    transform: translate(0px, 0px) rotate(0deg);
+    opacity: 1;
+  }
+  65% {
+    transform: translate(0px, 0px) rotate(0deg);
+    opacity: 1;
+  }
+  90% {
+    transform: translate(32px, -14px) rotate(-6deg);
+    opacity: 0;
+  }
+  100% {
+    transform: translate(-28px, 12px) rotate(-8deg);
+    opacity: 0;
+  }
+}
+
+.paper-plane-glide {
+  animation: paperPlaneGlide 2.2s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+  will-change: transform, opacity;
+}
+
+/* Stage 3 (On the Way): left-to-right gliding forward chevrons with crisp center beat */
+@keyframes arrowGlideLoop {
+  0% {
+    transform: translateX(-32px);
+    opacity: 0;
+  }
+  25% {
+    transform: translateX(0px);
+    opacity: 1;
+  }
+  65% {
+    transform: translateX(0px);
+    opacity: 1;
+  }
+  90% {
+    transform: translateX(32px);
+    opacity: 0;
+  }
+  100% {
+    transform: translateX(-32px);
+    opacity: 0;
+  }
+}
+
+.arrow-glide-loop {
+  animation: arrowGlideLoop 2.2s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+/* Cohesive handoff from hero DELIVERED state down into muted Delivered history strip */
+@keyframes deliveredStripSettle {
+  0% {
+    opacity: 0;
+    transform: translateY(-12px) scale(0.97);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.delivered-strip-settle {
+  animation: deliveredStripSettle 0.45s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bell-ring-tap,
+  .bell-ring-ambient,
+  .thumbs-up-pop,
+  .emerald-shockwave-ring,
+  .order-sent-ripple,
+  .liquid-pour-loop,
+  .liquid-slosh-primary,
+  .liquid-slosh-secondary,
+  .amber-halo-breathe,
+  .champagne-bubble,
+  .champagne-fizz,
+  .emerald-sonar-ring,
+  .paper-plane-glide,
+  .arrow-glide-loop,
+  .delivered-strip-settle {
+    animation: none;
+  }
+}
+
+.vip-pass-card {
+  background: radial-gradient(130% 110% at 0% 0%, #2b1459 0%, #140b29 52%, #090514 100%);
+  border: 1px solid rgba(192, 132, 252, 0.45);
+  box-shadow: 0 12px 36px rgba(139, 92, 246, 0.25);
+}
+
+/* Native <dialog> top-layer modal rules (never set display unconditionally) */
+dialog.nix-dialog {
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: inherit;
+  max-width: min(390px, calc(100vw - 2rem));
+  max-height: calc(100dvh - 2rem);
+  width: 100%;
+  margin: auto;
+  overflow: visible;
+}
+
+dialog.nix-dialog[open] {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+dialog.nix-dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog.nix-dialog::backdrop {
+  background: rgba(0, 0, 0, 0.78);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+/* Native <details> bottle pre-order accordion with smooth intrinsic animation */
+details.bottle-accordion > summary {
+  list-style: none;
+  cursor: pointer;
+}
+
+details.bottle-accordion > summary::-webkit-details-marker {
+  display: none;
+}
+
+details.bottle-accordion[open] .bottle-chevron {
+  transform: rotate(180deg);
+}
+
+details.bottle-accordion::details-content {
+  interpolate-size: allow-keywords;
+  overflow: clip;
+  contain: layout;
+}
+
+details.bottle-accordion:not([open])::details-content {
+  block-size: 0;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  details.bottle-accordion::details-content {
+    transition: block-size, content-visibility, display;
+    transition-duration: 0.25s;
+    transition-timing-function: ease-in-out;
+    transition-behavior: allow-discrete;
+  }
+}
+
+/* Native <input type="checkbox" switch> styling + CSS pill fallback */
+input[type='checkbox'][switch].nix-switch {
+  accent-color: #7c3aed;
+  margin: 0;
+  cursor: pointer;
+}
+
+input[type='checkbox'][switch].nix-switch-fallback {
+  appearance: none;
+  -webkit-appearance: none;
+  position: relative;
+  width: 2.25rem;
+  height: 1.25rem;
+  border-radius: 9999px;
+  background-color: #2e1065;
+  border: 1px solid rgba(168, 85, 247, 0.35);
+  transition: background-color 0.2s ease;
+}
+
+input[type='checkbox'][switch].nix-switch-fallback::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 0.875rem;
+  height: 0.875rem;
+  border-radius: 9999px;
+  background-color: #ffffff;
+  transition: transform 0.2s ease;
+}
+
+input[type='checkbox'][switch].nix-switch-fallback:checked {
+  background-color: #7c3aed;
+  border-color: rgba(192, 132, 252, 0.6);
+}
+
+input[type='checkbox'][switch].nix-switch-fallback:checked::after {
+  transform: translateX(1rem);
+}
+
+input[type='checkbox'][switch].nix-switch:focus-visible {
+  outline: 2px solid #c084fc;
+  outline-offset: 3px;
+  border-radius: 9999px;
+}
+
+/* Post-interaction form validation state */
+.nix-input:user-invalid {
+  border-color: rgba(244, 63, 94, 0.75);
+}
+
+.nix-input:focus-visible,
+button:focus-visible,
+select:focus-visible,
+summary:focus-visible {
+  outline: 2px solid rgba(192, 132, 252, 0.85);
+  outline-offset: 2px;
+}
+
+/* html5-qrcode video viewport polish */
+#nix-qr-reader video {
+  border-radius: 1rem;
+  object-fit: cover;
+  width: 100% !important;
+  height: 100% !important;
+}
